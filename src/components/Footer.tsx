@@ -80,10 +80,10 @@ const Footer = () => {
           <p className="text-[11px] text-white/60 font-body uppercase tracking-[0.15em]">
             Site by{" "}
             <a
-              href="https://easycheapwebsites.com/"
+              href="https://elitecustomwebsites.com/"
               className="underline underline-offset-2 hover:text-primary transition-colors"
             >
-              Easy Cheap Websites
+              Elite Custom Websites
             </a>
           </p>
         </div>
