@@ -1,0 +1,142 @@
+// Local stand-in for Cloudflare, so the editor can be run and tested on a
+// laptop with no accounts at all:
+//
+//     npm run admin        →  http://127.0.0.1:8090/admin/
+//
+// It runs the real API code from functions/api/ but swaps the two outside
+// services for folders on disk: "publishing" writes straight into
+// content/articles/ and public/images/ in this checkout (the dev site updates
+// instantly), and drafts/uploads go to .admin-dev/ (git-ignored). There is no
+// login wall locally — you are signed in as ADMIN_DEV_USER.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+
+// ---- a tiny on-disk KV with the parts of the Cloudflare KV API we use
+function diskKV(dir) {
+  const file = (key) => (fs.mkdirSync(dir, { recursive: true }), path.join(dir, encodeURIComponent(key)));
+  const read = (key) => {
+    try { return JSON.parse(fs.readFileSync(file(key), "utf8")); } catch { return null; }
+  };
+  return {
+    async get(key, type = "text") {
+      const e = read(key);
+      if (!e) return null;
+      return type === "json" ? JSON.parse(e.value) : e.value;
+    },
+    async put(key, value, opts = {}) {
+      fs.writeFileSync(file(key), JSON.stringify({ value: String(value), metadata: opts.metadata ?? null }));
+    },
+    async delete(key) {
+      fs.rmSync(file(key), { force: true });
+    },
+    async list({ prefix = "", limit = 1000 } = {}) {
+      fs.mkdirSync(dir, { recursive: true });
+      const names = fs.readdirSync(dir).map(decodeURIComponent).filter((k) => k.startsWith(prefix)).sort();
+      return { keys: names.slice(0, limit).map((name) => ({ name, metadata: read(name)?.metadata ?? undefined })), list_complete: names.length <= limit };
+    },
+  };
+}
+
+// ---- the repo backend, against the working tree instead of GitHub
+const blobSha = (buf) => crypto.createHash("sha1").update(`blob ${buf.length}\0`).update(buf).digest("hex");
+function localRepo(root) {
+  const walk = (rel, out) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return out;
+    for (const f of fs.readdirSync(abs)) {
+      const r = `${rel}/${f}`;
+      if (fs.statSync(path.join(root, r)).isDirectory()) walk(r, out);
+      else out.set(r, null); // sha filled in lazily (only article files are ever compared)
+    }
+    return out;
+  };
+  const snapshotFiles = () => {
+    const files = walk("public/images", walk("content", new Map()));
+    for (const p of files.keys()) if (p.startsWith("content/")) files.set(p, blobSha(fs.readFileSync(path.join(root, p))));
+    return files;
+  };
+  return {
+    branch: "(local files)",
+    async readJson(p) {
+      const abs = path.join(root, p);
+      if (!fs.existsSync(abs)) return null;
+      const buf = fs.readFileSync(abs);
+      return { data: JSON.parse(buf.toString("utf8")), version: blobSha(buf) };
+    },
+    async readFolder(dir) {
+      const abs = path.join(root, dir);
+      if (!fs.existsSync(abs)) return [];
+      return fs.readdirSync(abs).filter((f) => f.endsWith(".json")).map((name) => {
+        const buf = fs.readFileSync(path.join(abs, name));
+        let data = null;
+        try { data = JSON.parse(buf.toString("utf8")); } catch { /* listed without details */ }
+        return { name, version: blobSha(buf), data };
+      });
+    },
+    async transact(plan) {
+      const { put = [], del = [], result } = await plan(snapshotFiles());
+      for (const f of put) {
+        const abs = path.join(root, f.path);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, f.text !== undefined ? f.text : Buffer.from(f.base64, "base64"));
+      }
+      for (const p of del) fs.rmSync(path.join(root, p), { force: true });
+      return { sha: crypto.randomBytes(20).toString("hex"), result };
+    },
+    async isLive() {
+      return { state: "live" };
+    },
+  };
+}
+
+export default function adminDev() {
+  const user = process.env.ADMIN_DEV_USER || "you@local.test";
+  const env = {
+    DRAFTS: diskKV(path.join(ROOT, ".admin-dev/kv")),
+    __REPO: localRepo(ROOT),
+    ASSETS: { fetch: async () => new Response(JSON.stringify({ commit: "" })) },
+  };
+  return {
+    name: "admin-dev-api",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = new URL(req.url, "http://localhost");
+        // Published photos are plain files on the real site; serve them from public/ here.
+        if (url.pathname.startsWith("/images/")) {
+          const file = path.join(ROOT, "public", decodeURIComponent(url.pathname));
+          if (!file.startsWith(path.join(ROOT, "public/images")) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.statusCode = 404; return res.end(); }
+          res.setHeader("Content-Type", /\.png$/i.test(file) ? "image/png" : "image/jpeg");
+          return fs.createReadStream(file).pipe(res);
+        }
+        if (url.pathname === "/favicon.png") return fs.createReadStream(path.join(ROOT, "public/favicon.png")).pipe(res);
+        const m = url.pathname.match(/^\/api\/([a-z]+)$/);
+        if (!m) return next();
+        try {
+          const file = path.join(ROOT, "functions/api", `${m[1]}.js`);
+          if (!fs.existsSync(file)) { res.statusCode = 404; return res.end("{}"); }
+          // Cache-bust on change so edits to the API code apply without a restart.
+          const stamp = fs.readdirSync(path.dirname(file)).map((f) => fs.statSync(path.join(path.dirname(file), f)).mtimeMs).reduce((a, b) => Math.max(a, b), 0);
+          const mod = await import(`${pathToFileURL(file).href}?v=${stamp}`);
+          const chunks = [];
+          for await (const c of req) chunks.push(c);
+          const request = new Request(url, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined });
+          const fn = mod[`onRequest${req.method[0]}${req.method.slice(1).toLowerCase()}`] || mod.onRequest;
+          if (!fn) { res.statusCode = 405; return res.end("{}"); }
+          const out = await fn({ request, env, data: { user }, params: {} });
+          res.statusCode = out.status;
+          out.headers.forEach((v, k) => res.setHeader(k, v));
+          res.end(Buffer.from(await out.arrayBuffer()));
+        } catch (e) {
+          console.error(e);
+          res.statusCode = 500;
+          res.end(JSON.stringify({ error: String(e) }));
+        }
+      });
+    },
+  };
+}

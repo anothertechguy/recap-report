@@ -306,3 +306,18 @@
   max-width: 100%;
   border-radius: 0.75rem;
 }
+
+/* Photos with a caption, as written by the editor (/admin). */
+.article-body figure.rr-photo {
+  margin: 2.5rem auto;
+  text-align: center;
+}
+.article-body figure.rr-photo img.inline-figure {
+  margin: 0 auto;
+}
+.article-body figure.rr-photo figcaption {
+  margin-top: 0.6rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: hsl(var(--muted-foreground));
+}

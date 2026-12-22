@@ -16,13 +16,13 @@ function b64urlToBytes(s) {
 const deny = (msg, status) =>
   new Response(JSON.stringify({ error: msg }), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 
 export async function onRequest(context) {
   const { request, env } = context;
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !env.GITHUB_TOKEN) {
-    return deny("Admin portal is not configured yet.", 503);
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !env.GITHUB_TOKEN || !env.DRAFTS) {
+    return deny("The editor is not configured yet (see SETUP-ADMIN.md).", 503);
   }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) return deny("Not signed in.", 401);
@@ -57,7 +57,8 @@ export async function onRequest(context) {
       new TextEncoder().encode(`${h}.${p}`),
     );
     if (!ok) throw new Error("sig");
-    context.data.user = payload.email || "unknown";
+    if (!payload.email) throw new Error("email");
+    context.data.user = String(payload.email).toLowerCase();
   } catch {
     return deny("Not signed in.", 401);
   }

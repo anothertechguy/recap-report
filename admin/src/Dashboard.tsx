@@ -1,0 +1,112 @@
+// The front page of the editor: what's in progress, what's live, who did what.
+import { useEffect, useMemo, useState } from "react";
+import { FilePlus2, Loader2, RefreshCw, Search } from "lucide-react";
+import { api, ago, who, type Overview } from "./api";
+import type { Target } from "./EditorScreen";
+
+export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
+  const [data, setData] = useState<Overview | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [q, setQ] = useState("");
+
+  const load = async () => {
+    setLoading(true); setError("");
+    try { setData(await api.overview()); } catch (e: any) { setError(e?.message || "Couldn't load the articles."); } finally { setLoading(false); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const published = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return (data?.published || []).filter((a) => !needle || `${a.title} ${a.category} ${a.byline}`.toLowerCase().includes(needle));
+  }, [data, q]);
+
+  return (
+    <div className="min-h-screen bg-neutral-50">
+      <header className="bg-white border-b border-neutral-200">
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center gap-4">
+          <h1 className="font-headline text-xl font-bold">The Recap Report <span className="text-neutral-400 font-body font-medium text-base">· Editor</span></h1>
+          <span className="flex-1" />
+          {data && <span className="text-sm text-neutral-500 hidden sm:inline">Signed in as {data.me}</span>}
+          <button className="rr-btn" onClick={() => onOpen({ kind: "new" })}><FilePlus2 size={16} /> New article</button>
+        </div>
+      </header>
+
+      <div className="max-w-5xl mx-auto px-4 py-8 space-y-10">
+        {error && <div className="rounded-xl bg-red-50 text-red-800 p-4 text-sm" role="alert">{error} <button className="underline ml-2" onClick={load}>Try again</button></div>}
+        {loading && !data && <div className="py-20 flex justify-center text-neutral-400"><Loader2 className="animate-spin" /></div>}
+
+        {data && (<>
+          <section>
+            <div className="flex items-center gap-3 mb-3">
+              <h2 className="rr-h2">Drafts</h2>
+              <span className="text-sm text-neutral-500">Only the team can see these.</span>
+              <span className="flex-1" />
+              <button className="rr-btn-quiet" onClick={load} aria-label="Refresh"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
+            </div>
+            {data.drafts.length === 0 && data.requests.length === 0 ? (
+              <div className="rr-card p-6 text-sm text-neutral-500">No drafts. Start one with <b>New article</b> — it saves as you type, and you can come back to it any time.</div>
+            ) : (
+              <ul className="rr-card divide-y divide-neutral-100">
+                {data.drafts.map((d) => (
+                  <li key={d.id}>
+                    <button className="rr-row" onClick={() => onOpen({ kind: "draft", id: d.id })}>
+                      <span className="font-medium text-neutral-900 truncate">{d.title || "Untitled draft"}</span>
+                      {d.originSlug && <span className="rr-chip">was published</span>}
+                      <span className="flex-1" />
+                      <span className="text-sm text-neutral-500 whitespace-nowrap">{who(d.updatedBy)} · {ago(d.updatedAt)}</span>
+                    </button>
+                  </li>
+                ))}
+                {data.requests.map((r) => (
+                  <li key={r.id} className="rr-row !cursor-default">
+                    <span className="font-medium text-neutral-500 truncate">{r.title || "Untitled"}</span>
+                    <span className="rr-chip !bg-amber-100 !text-amber-900">with the desk for formatting</span>
+                    <span className="flex-1" />
+                    <span className="text-sm text-neutral-500 whitespace-nowrap">{who(r.by)} · {ago(r.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <div className="flex items-center gap-3 mb-3">
+              <h2 className="rr-h2">Published</h2>
+              <span className="text-sm text-neutral-500">{data.published.length} live on the site</span>
+              <span className="flex-1" />
+              <label className="relative">
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                <input className="rr-input !pl-9 !w-56" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search published articles" />
+              </label>
+            </div>
+            <ul className="rr-card divide-y divide-neutral-100">
+              {published.map((a) => (
+                <li key={a.slug}>
+                  <button className="rr-row" onClick={() => onOpen({ kind: "published", slug: a.slug })}>
+                    <span className="font-medium text-neutral-900 truncate">{a.title}</span>
+                    <span className="flex-1" />
+                    {a.category && <span className="rr-chip hidden sm:inline">{a.category}</span>}
+                    <span className="text-sm text-neutral-500 whitespace-nowrap w-36 text-right">{a.date || "—"}</span>
+                  </button>
+                </li>
+              ))}
+              {published.length === 0 && <li className="p-6 text-sm text-neutral-500">Nothing matches “{q}”.</li>}
+            </ul>
+          </section>
+
+          {data.activity.length > 0 && (
+            <section>
+              <h2 className="rr-h2 mb-3">Recent activity</h2>
+              <ul className="rr-card p-4 space-y-2 text-sm text-neutral-600">
+                {data.activity.map((a, i) => (
+                  <li key={i}><b className="text-neutral-800">{who(a.user)}</b> {a.action} “{a.title}” <span className="text-neutral-400">· {ago(a.at)}</span></li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>)}
+      </div>
+    </div>
+  );
+}

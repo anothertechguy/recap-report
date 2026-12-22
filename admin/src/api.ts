@@ -1,0 +1,88 @@
+// Thin client for the editor's API (functions/api/*). Every failure becomes an
+// ApiError whose message is written for a journalist, not a developer.
+
+export const CATEGORIES = ["Entertainment", "Lifestyle", "Business", "Health And Beauty", "Top 10", "Food", "Fashion"];
+export const UPLOADS = "https://therecapreport.com/wp-content/uploads/";
+
+export interface Doc {
+  title: string;
+  category: string;
+  categories: string[];
+  byline: string;
+  date: string;
+  image: string;
+  content: string;
+}
+export const emptyDoc = (): Doc => ({ title: "", category: "", categories: [], byline: "", date: "", image: "", content: "" });
+
+export interface PublishedRow { slug: string; title: string; date: string; category: string; byline: string; updatedAt: string }
+export interface DraftRow { id: string; title?: string; updatedAt?: string; updatedBy?: string; originSlug?: string }
+export interface RequestRow { id: string; title?: string; at?: string; by?: string }
+export interface ActivityRow { at: string; user: string; action: string; title: string }
+export interface Overview { me: string; published: PublishedRow[]; drafts: DraftRow[]; requests: RequestRow[]; activity: ActivityRow[] }
+
+export type Loaded =
+  | { kind: "published"; slug: string; doc: Doc; version: string; meta: { date: string; publishedAt: string; updatedAt: string } }
+  | { kind: "draft"; id: string; doc: Doc; version: number; meta: { updatedAt: string; updatedBy: string; originSlug: string } };
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public data: any = {}) {
+    super(message);
+  }
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, body === undefined ? { credentials: "same-origin" } : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    // An expired sign-in shows up here too: the login wall answers with a redirect the browser refuses to follow.
+    throw new ApiError(0, "Couldn't reach the site. Check your internet connection — or your sign-in may have expired: open the editor in a new tab to sign in again, then come back here. Your work on this page is safe.");
+  }
+  let data: any = null;
+  try { data = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok || !data) {
+    if (res.status === 401) throw new ApiError(401, "Your sign-in has expired. Open the editor in a new tab to sign in again, then come back here — your work on this page is safe.");
+    throw new ApiError(res.status, data?.error || "Something went wrong. Please try again.", data || {});
+  }
+  return data as T;
+}
+
+export const api = {
+  overview: () => call<Overview>("/api/articles"),
+  load: (target: { slug: string } | { draft: string }) =>
+    call<Loaded>("slug" in target ? `/api/article?slug=${encodeURIComponent(target.slug)}` : `/api/article?draft=${encodeURIComponent(target.draft)}`),
+  save: (body: { id?: string; doc: Doc; baseVersion?: number; force?: boolean }) => call<{ id: string; version: number; updatedAt: string }>("/api/save", body),
+  publish: (body: { draftId?: string; slug?: string; doc: Doc; baseVersion?: string; force?: boolean }) => call<{ slug: string; sha: string; version: string }>("/api/publish", body),
+  unpublish: (slug: string) => call<{ draftId: string; sha: string }>("/api/unpublish", { slug }),
+  remove: (id: string) => call<{ ok: true }>("/api/delete", { id }),
+  request: (body: { draftId?: string; doc: Doc; note: string }) => call<{ ok: true; id: string }>("/api/request", body),
+  upload: (body: { name: string; full: string; small: string }) => call<{ url: string; rel: string }>("/api/upload", body),
+  image: (rel: string) => call<{ dataUrl: string }>(`/api/image?p=${encodeURIComponent(rel)}`),
+  status: (sha: string) => call<{ state: "live" | "building" | "failed" | "unknown" }>(`/api/status?sha=${sha}`),
+};
+
+// ---- dates: the site stores "December 22, 2026"; <input type="date"> wants 2026-12-22
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export function toIsoDate(long: string): string {
+  const m = long.trim().match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (!m) return "";
+  const i = MONTHS.findIndex((x) => x.toLowerCase() === m[1].toLowerCase());
+  return i < 0 ? "" : `${m[3]}-${String(i + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+}
+export function toLongDate(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${MONTHS[+m[2] - 1]} ${+m[3]}, ${m[1]}` : "";
+}
+export function ago(iso?: string): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hr ago`;
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)} day${s >= 2 * 86400 ? "s" : ""} ago`;
+  return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+export const who = (email?: string) => (email ? email.split("@")[0] : "");

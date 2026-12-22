@@ -4,7 +4,9 @@ import typography from "@tailwindcss/typography";
 
 export default {
   darkMode: ["class"],
-  content: ["./pages/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}", "./app/**/*.{ts,tsx}", "./src/**/*.{ts,tsx}"],
+  // content/articles is scanned too: a few older articles were pasted in with utility
+  // classes in their HTML (text-base, font-bold, mt-6…) and rely on them being generated.
+  content: ["./pages/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}", "./app/**/*.{ts,tsx}", "./src/**/*.{ts,tsx}", "./content/articles/*.json"],
   prefix: "",
   theme: {
     container: {

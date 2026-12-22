@@ -268,4 +268,5 @@ export const imageDims: Record<string, [number, number]> = {
   "/images/2026/10/bronner-icon-awards-derrick-rutledge-red-carpet.jpg": [1400, 1716],
   "/images/2026/10/bronner-icon-awards-hair-production-stage.jpg": [1600, 1067],
   "/images/2026/10/bronner-icon-awards-kelly-keith-podium.jpg": [1600, 1067],
+  "/images/site/cover-placeholder.jpg": [1600, 900],
 };

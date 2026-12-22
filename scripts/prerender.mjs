@@ -37,6 +37,9 @@ try {
   // rewrite would otherwise be redundant. Keep any other rules.
   const rp = path.join(DIST, "_redirects");
   if (fs.existsSync(rp)) fs.writeFileSync(rp, fs.readFileSync(rp, "utf8").split("\n").filter((l) => !/^\/\*\s+\/index\.html\s+200/.test(l.trim())).join("\n"));
+  // Which commit this deploy was built from — the editor reads it to tell a journalist
+  // when their publish is actually live (functions/api/status.js).
+  fs.writeFileSync(path.join(DIST, "build.json"), JSON.stringify({ commit: process.env.CF_PAGES_COMMIT_SHA || "", builtAt: new Date().toISOString() }));
   console.log(`prerender: ${n} routes + sitemap`);
 } finally {
   fs.rmSync(SERVER, { recursive: true, force: true });

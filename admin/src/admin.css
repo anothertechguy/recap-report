@@ -1,0 +1,25 @@
+/* Editor-only styles. The writing area itself reuses the live site's
+   .article-body rules (src/index.css) so it looks like the published page. */
+body { font-family: var(--font-body); }
+
+.rr-btn { @apply inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-neutral-900 text-white text-sm font-semibold transition-colors hover:bg-neutral-700 disabled:opacity-40 disabled:pointer-events-none; }
+.rr-btn-quiet { @apply inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-40 disabled:pointer-events-none; }
+.rr-menu { @apply w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left hover:bg-neutral-100 disabled:opacity-40 disabled:pointer-events-none; }
+.rr-input { @apply block w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900; }
+.rr-label { @apply block text-xs font-semibold uppercase tracking-wider text-neutral-500 mb-2; }
+.rr-h2 { @apply font-headline text-2xl font-bold text-neutral-950; }
+.rr-card { @apply bg-white border border-neutral-200 rounded-2xl overflow-hidden; }
+.rr-row { @apply w-full flex items-center gap-3 px-5 py-3.5 text-left hover:bg-neutral-50 cursor-pointer; }
+.rr-chip { @apply shrink-0 px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 text-xs font-medium; }
+
+.rr-editor { min-height: 50vh; padding-bottom: 30vh; }
+.rr-editor > * + * { margin-top: 1.5rem; }
+.rr-editor p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #c4c4c4; float: left; height: 0; pointer-events: none; }
+.rr-editor blockquote { border-left: 4px solid hsl(var(--primary)); padding: 0.5rem 0 0.5rem 1.5rem; font-style: italic; }
+
+.rr-photo-node { margin: 2rem auto; text-align: center; cursor: pointer; }
+.rr-photo-node img { display: block; margin: 0 auto; max-height: 400px; width: auto; max-width: 100%; border-radius: 0.75rem; background: #f3f3f3; min-height: 60px; min-width: 120px; }
+.rr-photo-node figcaption { margin-top: 0.6rem; font-size: 0.875rem; color: hsl(var(--muted-foreground)); }
+.rr-photo-node.ProseMirror-selectednode img { outline: 3px solid hsl(var(--primary)); outline-offset: 3px; }
+.rr-embed-node { margin: 2rem 0; padding: 1rem 1.25rem; border: 1px dashed #c8c8c8; border-radius: 0.75rem; background: #fafafa; color: #666; font-size: 0.875rem; cursor: pointer; }
+.rr-embed-node.ProseMirror-selectednode { outline: 3px solid hsl(var(--primary)); outline-offset: 3px; }
