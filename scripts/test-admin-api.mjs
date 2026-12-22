@@ -28,7 +28,8 @@ function fakeKV() {
     async get(k, type = "text") { const e = m.get(k); return !e ? null : type === "json" ? JSON.parse(e.value) : e.value; },
     async put(k, value, o = {}) { m.set(k, { value: String(value), metadata: o.metadata }); },
     async delete(k) { m.delete(k); },
-    async list({ prefix = "", limit = 1000 } = {}) { const keys = [...m.keys()].filter((k) => k.startsWith(prefix)).sort().slice(0, limit).map((name) => ({ name, metadata: m.get(name).metadata })); return { keys, list_complete: true }; },
+    lists: 0,
+    async list({ prefix = "", limit = 1000 } = {}) { this.lists++; const keys = [...m.keys()].filter((k) => k.startsWith(prefix)).sort().slice(0, limit).map((name) => ({ name, metadata: m.get(name).metadata })); return { keys, list_complete: true }; },
   };
 }
 
@@ -209,11 +210,14 @@ section("drafts");
   eq((await call("article", "ann@x.test", { query: `?draft=${a.id}` })).doc.content, "<p>bob</p>", "…and the newer version is untouched");
   const d = await call("save", "ann@x.test", { body: { id: a.id, baseVersion: 1, force: true, doc: doc({ content: "<p>ann</p>" }) } });
   eq(d.version, 3, "'Use mine' overrides on purpose");
+  kv.lists = 0;
   const list = await call("articles", "ann@x.test");
   eq([list.me, list.drafts.length, list.drafts[0].title, list.drafts[0].updatedBy, list.published.length], ["ann@x.test", 1, "A New Story", "ann@x.test", 1], "dashboard lists drafts and published");
+  eq(kv.lists, 1, "a front-page load costs exactly one storage list call (free plan allows 1,000 a day)");
+  ok(kv.m.has(`a:draft:${a.id}`), "drafts are stored under the listing prefix");
   eq((await call("save", "ann@x.test", { body: { id: "zzzzzzzz", doc: doc() } })).gone, true, "saving a draft someone deleted says so (text stays in the editor)");
   eq((await call("delete", "ann@x.test", { body: { id: a.id } })).ok, true, "delete");
-  ok(![...kv.m.keys()].some((k) => k.startsWith("draft:")), "draft storage is empty again");
+  ok(![...kv.m.keys()].some((k) => k.startsWith("a:draft:")), "draft storage is empty again");
   eq((await call("save", "a@x.test", { body: { doc: { ...doc(), content: "x".repeat(600_001) } } })).status, 413, "absurdly large bodies are refused");
   eq((await call("article", "a@x.test", { query: "?draft=../../etc" })).status, 400, "ids are validated");
 }
@@ -249,7 +253,7 @@ section("publish, update, unpublish");
   let art = JSON.parse(gh.read(file));
   eq([p1.status, p1.slug, art.image, art.title, art.category], [200, "a-new-story", lib.PLACEHOLDER_COVER, "A New Story", "Lifestyle"], "text-only publish goes live with the placeholder cover");
   eq(p1.version, gh.files().get(file), "publish returns the new version");
-  ok(!kv.m.has(`draft:${draft.id}`), "the draft is gone once published");
+  ok(!kv.m.has(`a:draft:${draft.id}`), "the draft is gone once published");
   eq(gh.history()[0], "Publish: A New Story", "commit message names the article, not the person");
   ok(!gh.read(file).includes("@"), "no email address is written to the public repo");
 
@@ -315,7 +319,7 @@ section("send to the desk");
   await githubRepo({ GITHUB_TOKEN: "t" }, gh.fetchImpl).transact(async () => ({ message: "Add article", del: [`content/requests/${d.id}.json`] }));
   eq((await call("articles", "bob@x.test")).requests.length, 0, "once the desk has handled it, it leaves the list");
   await new Promise((r) => setTimeout(r, 0));
-  ok(!kv.m.has(`req:${d.id}`), "…and its marker is cleaned up");
+  ok(!kv.m.has(`a:req:${d.id}`), "…and its marker is cleaned up");
 }
 
 section("login check");

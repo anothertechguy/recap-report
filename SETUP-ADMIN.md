@@ -57,7 +57,9 @@ Workers & Pages → recap-report → Settings → **Variables and Secrets** (Pro
 ## 4. The login wall (Cloudflare Access)
 
 Cloudflare dashboard → **Zero Trust** (first time: pick a team name — that
-gives you `<team>.cloudflareaccess.com`) → Access → Applications → Add:
+gives you `<team>.cloudflareaccess.com` — and choose the **Free** plan.
+Cloudflare asks for a payment method at this step even though Free is $0 and
+capped at 50 people, so it can't grow into a bill) → Access → Applications → Add:
 
 - Type: **Self-hosted**. One app, two paths — add both as application domains:
   `therecapreport.com/admin` and `therecapreport.com/api`
@@ -128,10 +130,15 @@ subscription, not on API credits.
 
 ## Ongoing
 
-- Free-plan limits worth knowing (check your Cloudflare dashboard for the
-  current numbers): KV allows about 1,000 writes a day (a draft save or a
-  photo is one or two), Pages about 500 builds a month (each publish/update
-  is one), Access 50 users.
+- Free-plan limits (checked 2026-12-22; Cloudflare's dashboard has the current
+  numbers). None of them can bill you — when one is reached, that action just
+  fails until the next day (or month) and nothing on the public site is affected:
+  - Draft storage (KV): 1,000 writes a day (a draft save or a photo is one or
+    two), 1,000 list calls a day (opening the editor's front page is one),
+    100,000 reads a day, 1 GB.
+  - Pages: 500 builds a month — every publish or update is one build.
+  - Editor API calls: 100,000 a day.
+  - Access: 50 people.
 - The GitHub token expires yearly (step 2). Nothing else needs maintenance.
 - Who did what is on the editor's front page under "Recent activity" (kept
   180 days). Commit messages deliberately don't name the journalist.

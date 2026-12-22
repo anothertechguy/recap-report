@@ -2,18 +2,16 @@
 // drafts, drafts waiting on the desk, and recent activity.
 import { handler, DEFAULT_BYLINE } from "./_lib.js";
 import { repoFor } from "./_github.js";
-import { listDrafts, listRequests, deleteRequest, recentActivity } from "./_drafts.js";
+import { overview, deleteRequest } from "./_drafts.js";
 
 const titleFromSlug = (slug) => slug.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 export const onRequestGet = handler(async ({ env, data }) => {
   const repo = repoFor(env);
-  const [files, waiting, drafts, markers, activity] = await Promise.all([
+  const [files, waiting, { drafts, requests: markers, activity }] = await Promise.all([
     repo.readFolder("content/articles"),
     repo.readFolder("content/requests"),
-    listDrafts(env),
-    listRequests(env),
-    recentActivity(env),
+    overview(env),
   ]);
 
   const published = files
