@@ -7,7 +7,8 @@
 // services for folders on disk: "publishing" writes straight into
 // content/articles/ and public/images/ in this checkout (the dev site updates
 // instantly), and drafts/uploads go to .admin-dev/ (git-ignored). There is no
-// login wall locally — you are signed in as ADMIN_DEV_USER.
+// sign-in locally — you are ADMIN_DEV_USER, a team manager — unless you start it
+// with OWNER_KEY=<24+ characters> set, which switches the real sign-in on.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -100,12 +101,14 @@ export default function adminDev() {
     __REPO: localRepo(ROOT),
     ASSETS: { fetch: async () => new Response(JSON.stringify({ commit: "" })) },
   };
+  const realSignIn = !!process.env.OWNER_KEY;
+  if (realSignIn) Object.assign(env, { OWNER_KEY: process.env.OWNER_KEY, GITHUB_TOKEN: "local" });
   return {
     name: "admin-dev-api",
     apply: "serve",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const url = new URL(req.url, "http://localhost");
+        const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
         // Published photos are plain files on the real site; serve them from public/ here.
         if (url.pathname.startsWith("/images/")) {
           const file = path.join(ROOT, "public", decodeURIComponent(url.pathname));
@@ -127,7 +130,14 @@ export default function adminDev() {
           const request = new Request(url, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined });
           const fn = mod[`onRequest${req.method[0]}${req.method.slice(1).toLowerCase()}`] || mod.onRequest;
           if (!fn) { res.statusCode = 405; return res.end("{}"); }
-          const out = await fn({ request, env, data: { user }, params: {} });
+          let out;
+          if (realSignIn) {
+            const gate = await import(`${pathToFileURL(path.join(ROOT, "functions/api/_middleware.js")).href}?v=${stamp}`);
+            const context = { request, env, data: {}, params: {}, next: () => fn(context) };
+            out = await gate.onRequest(context);
+          } else {
+            out = await fn({ request, env, data: { user, userId: "local", role: "owner" }, params: {} });
+          }
           res.statusCode = out.status;
           out.headers.forEach((v, k) => res.setHeader(k, v));
           res.end(Buffer.from(await out.arrayBuffer()));

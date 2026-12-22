@@ -13,7 +13,7 @@ const api = (f) => import(pathToFileURL(path.resolve("functions/api", f)).href);
 const lib = await api("_lib.js");
 const { githubRepo, REPO } = await api("_github.js");
 const ep = {};
-for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status"]) ep[n] = await api(`${n}.js`);
+for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status", "login", "logout", "people"]) ep[n] = await api(`${n}.js`);
 
 let failed = 0, passed = 0;
 const ok = (cond, msg) => { if (cond) passed++; else { failed++; console.error("  ✗ " + msg); } };
@@ -26,7 +26,7 @@ function fakeKV() {
   return {
     m,
     async get(k, type = "text") { const e = m.get(k); return !e ? null : type === "json" ? JSON.parse(e.value) : e.value; },
-    async put(k, value, o = {}) { m.set(k, { value: String(value), metadata: o.metadata }); },
+    async put(k, value, o = {}) { m.set(k, { value: String(value), metadata: o.metadata, ttl: o.expirationTtl }); },
     async delete(k) { m.delete(k); },
     lists: 0,
     async list({ prefix = "", limit = 1000 } = {}) { this.lists++; const keys = [...m.keys()].filter((k) => k.startsWith(prefix)).sort().slice(0, limit).map((name) => ({ name, metadata: m.get(name).metadata })); return { keys, list_complete: true }; },
@@ -322,54 +322,132 @@ section("send to the desk");
   ok(!kv.m.has(`a:req:${d.id}`), "…and its marker is cleaned up");
 }
 
-section("login check");
+section("signing in (built-in, no outside service)");
 {
   const { onRequest } = await api("_middleware.js");
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const other = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  const sign = (payload, key = privateKey, header = { alg: "RS256", kid: "k1" }) => {
-    const head = `${b64(header)}.${b64(payload)}`;
-    return `${head}.${crypto.sign("RSA-SHA256", Buffer.from(head), key).toString("base64url")}`;
+  const OWNER_KEY = "k".repeat(10) + "-owner-key-for-tests-0123456789";
+  const SITE = "https://therecapreport.com";
+  const gh = fakeGitHub(seed), kv = fakeKV();
+  const env = { DRAFTS: kv, GITHUB_TOKEN: "t", OWNER_KEY, ASSETS: { fetch: async () => new Response("{}") } };
+  env.__REPO = githubRepo(env, gh.fetchImpl);
+  // A browser: keeps its cookie between calls, like the real thing.
+  const browser = () => {
+    let cookie = "";
+    const go = async (name, { body, query = "", origin = SITE, e = env, rawCookie } = {}) => {
+      const headers = {};
+      if (rawCookie ?? cookie) headers.Cookie = rawCookie ?? cookie;
+      if (body && origin) headers.Origin = origin;
+      const request = new Request(`${SITE}/api/${name}${query}`, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
+      const context = { request, env: e, data: {}, next: async () => (body ? ep[name].onRequestPost : ep[name].onRequestGet)(context) };
+      const res = await onRequest(context);
+      const set = res.headers.get("Set-Cookie");
+      if (set) cookie = set.startsWith("__Host-rr_session=;") ? "" : set.split(";")[0];
+      let data = {}; try { data = await res.json(); } catch { /* no body */ }
+      return { status: res.status, set, ...data };
+    };
+    return { go, cookie: () => cookie, setCookie: (c) => { cookie = c; } };
   };
-  const env = { ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", ACCESS_AUD: "aud123", GITHUB_TOKEN: "t", DRAFTS: {} };
-  const soon = Math.floor(Date.now() / 1000) + 600;
-  const good = { aud: ["aud123"], iss: "https://team.cloudflareaccess.com", exp: soon, email: "Ann@X.test" };
-  const realFetch = globalThis.fetch;
-  let certFetches = 0;
-  globalThis.fetch = async (url) => { certFetches++; return String(url) === "https://team.cloudflareaccess.com/cdn-cgi/access/certs" ? new Response(JSON.stringify({ keys: [jwk] })) : new Response("", { status: 404 }); };
-  const run = async ({ token, method = "GET", origin, e = env } = {}) => {
-    const headers = {};
-    if (token) headers["Cf-Access-Jwt-Assertion"] = token;
-    if (origin) headers.Origin = origin;
-    const context = { request: new Request("https://therecapreport.com/api/save", { method, headers, body: method === "POST" ? "{}" : undefined }), env: e, data: {}, next: async () => new Response("through") };
-    const res = await onRequest(context);
-    return { status: res.status, user: context.data.user, passed: res.status === 200 && (await res.text()) === "through" };
-  };
-  for (const missing of ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "GITHUB_TOKEN", "DRAFTS"]) {
-    eq((await run({ token: sign(good), e: { ...env, [missing]: undefined } })).status, 503, `not configured (${missing} missing) -> locked, even with a valid login`);
+
+  // locked until set up
+  const anon = browser();
+  for (const missing of ["DRAFTS", "GITHUB_TOKEN", "OWNER_KEY"]) {
+    const r = await anon.go("articles", { e: { ...env, [missing]: undefined } });
+    ok(r.status === 503 && r.missing.join() === missing, `not set up (${missing} missing) -> locked, and it says which setting is missing`);
   }
-  eq((await run()).status, 401, "no login -> refused");
-  const okRun = await run({ token: sign(good) });
-  ok(okRun.passed && okRun.user === "ann@x.test", "a valid Cloudflare Access login gets through; email is lower-cased");
-  eq((await run({ token: sign({ ...good, exp: soon - 1200 }) })).status, 401, "expired login -> refused");
-  eq((await run({ token: sign({ ...good, aud: ["someone-else"] }) })).status, 401, "login for a different app -> refused");
-  eq((await run({ token: sign({ ...good, iss: "https://evil.cloudflareaccess.com" }) })).status, 401, "login from a different team -> refused");
-  eq((await run({ token: sign(good, other.privateKey) })).status, 401, "forged signature -> refused");
-  eq((await run({ token: sign({ ...good, email: undefined }) })).status, 401, "login without an email (service token) -> refused");
-  eq((await run({ token: `${b64({ alg: "none", kid: "k1" })}.${b64(good)}.` })).status, 401, "unsigned token -> refused");
-  eq((await run({ token: "garbage" })).status, 401, "garbage token -> refused");
-  const tampered = sign(good).split(".");
-  tampered[1] = b64({ ...good, email: "boss@x.test" });
-  eq((await run({ token: tampered.join(".") })).status, 401, "edited token -> refused");
-  eq((await run({ token: sign(good), method: "POST" })).status, 403, "a change without an Origin header -> refused");
-  eq((await run({ token: sign(good), method: "POST", origin: "https://evil.example" })).status, 403, "a change posted from another website -> refused");
-  ok((await run({ token: sign(good), method: "POST", origin: "https://therecapreport.com" })).passed, "a change from the editor's own page gets through");
-  const before = certFetches;
-  eq((await run({ token: sign(good, privateKey, { alg: "RS256", kid: "unknown" }) })).status, 401, "unknown signing key -> refused");
-  ok(certFetches === before, "…without re-downloading keys on every bad request");
-  globalThis.fetch = realFetch;
+  eq((await anon.go("login", { body: { ownerKey: "short" }, e: { ...env, OWNER_KEY: "short" } })).status, 503, "an owner key that is too short to be safe counts as not set up");
+  eq((await anon.go("articles")).status, 401, "no cookie -> not signed in");
+  const reads = () => kv.reads;
+  kv.reads = 0; const realGet = kv.get.bind(kv); kv.get = async (...a) => { kv.reads++; return realGet(...a); };
+  eq((await anon.go("articles", { rawCookie: "__Host-rr_session=garbage" })).status, 401, "garbage cookie -> not signed in");
+  eq((await anon.go("articles", { rawCookie: "__Host-rr_session=abc.def; other=1" })).status, 401, "malformed cookie -> not signed in");
+  eq(reads(), 0, "…and malformed cookies cost no storage reads");
+  eq((await anon.go("save", { body: { doc: doc() } })).status, 401, "can't save without signing in");
+  eq((await anon.go("people", { body: { action: "add", name: "Mallory" } })).status, 401, "can't add people without signing in");
+
+  // the owner's first sign-in
+  eq((await anon.go("login", { body: { ownerKey: "wrong-key-wrong-key-wrong-key-00", name: "Sean" } })).status, 401, "wrong owner key -> refused");
+  eq((await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "  " } })).status, 400, "owner sign-in needs a name");
+  eq((await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "Sean" }, origin: "https://evil.example" })).status, 403, "sign-in posted from another website -> refused");
+  const owner = browser();
+  const in1 = await owner.go("login", { body: { ownerKey: OWNER_KEY, name: "Sean" } });
+  ok(in1.status === 200 && in1.role === "owner" && in1.me === "Sean", "owner key + name -> signed in as an owner");
+  ok(/^__Host-rr_session=[a-z0-9]+\.[A-Za-z0-9_-]{43}; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Strict$/.test(in1.set), "cookie is HttpOnly, Secure, SameSite=Strict, host-only, 400 days");
+  const dash = await owner.go("articles");
+  eq([dash.status, dash.me, dash.role, dash.published.length], [200, "Sean", "owner", 1], "the owner's browser can now use the editor");
+  const again = browser();
+  await again.go("login", { body: { ownerKey: OWNER_KEY, name: "sean" } });
+  eq((await owner.go("people")).people.length, 1, "signing in again with the owner key reuses the same person (no duplicates)");
+
+  // adding a journalist
+  const added = await owner.go("people", { body: { action: "add", name: "  Jordan   Ellis " } });
+  ok(added.status === 200 && added.person.name === "Jordan Ellis" && added.person.role === "writer" && /^[A-Za-z0-9_-]{43}$/.test(added.token), "owner adds a journalist and gets a sign-in link for them");
+  eq((await owner.go("people", { body: { action: "add", name: "jordan ellis" } })).status, 409, "two people can't have the same name");
+  eq((await owner.go("people", { body: { action: "add", name: " " } })).status, 400, "a name is required");
+  const stored = [...kv.m.entries()].map(([k, v]) => k + v.value).join("\n");
+  ok(!stored.includes(added.token) && !stored.includes(owner.cookie().split(".")[1]) && !stored.includes(OWNER_KEY), "storage holds only hashes — no link, session or owner key that could be used to sign in");
+  const inviteKey = [...kv.m.keys()].find((k) => k.startsWith("inv:"));
+  eq(kv.m.get(inviteKey).ttl, 7 * 86400, "a sign-in link expires after 7 days");
+
+  const jordan = browser();
+  eq((await jordan.go("login", { body: { token: "A".repeat(43) } })).status, 401, "a made-up link -> refused");
+  const j1 = await jordan.go("login", { body: { token: added.token } });
+  ok(j1.status === 200 && j1.me === "Jordan Ellis" && j1.role === "writer", "the journalist opens the link and is signed in");
+  eq((await browser().go("login", { body: { token: added.token } })).status, 401, "the same link can't be used a second time");
+  const jd = await jordan.go("save", { body: { doc: doc({ title: "Jordan's story" }) } });
+  eq(jd.status, 200, "the journalist can save a draft");
+  eq((await owner.go("articles")).drafts[0].updatedBy, "Jordan Ellis", "…and it shows under their name");
+
+  // what a writer can't do
+  eq((await jordan.go("people", { body: { action: "add", name: "Friend" } })).status, 403, "a writer can't add people");
+  eq((await jordan.go("people", { body: { action: "remove", id: (await owner.go("people")).people[0].id } })).status, 403, "a writer can't remove people");
+  eq((await jordan.go("people", { body: { action: "link", id: (await owner.go("people")).people[0].id } })).status, 403, "a writer can't make a sign-in link for someone else");
+  eq((await jordan.go("people")).people.map((p) => p.name), ["Jordan Ellis"], "a writer sees only themselves on the Team page");
+  const self = await jordan.go("people", { body: { action: "link" } });
+  const phone = browser();
+  ok(self.status === 200 && (await phone.go("login", { body: { token: self.token } })).me === "Jordan Ellis", "a writer can make a link to sign in on their own second device");
+
+  // sessions
+  const sesKey = [...kv.m.keys()].find((k) => k.startsWith("ses:") && k.includes(jordan.cookie().split("=")[1].split(".")[0]));
+  eq(kv.m.get(sesKey).ttl, 400 * 86400, "a session lasts 400 days…");
+  ok(!(await jordan.go("articles")).set, "…and a fresh one isn't rewritten on every request");
+  const old = JSON.parse(kv.m.get(sesKey).value); old.at = new Date(Date.now() - 31 * 86400e3).toISOString();
+  for (const k of [...kv.m.keys()].filter((k) => k.startsWith("ses:"))) { const v = JSON.parse(kv.m.get(k).value); v.at = old.at; kv.m.get(k).value = JSON.stringify(v); }
+  const renewed = await jordan.go("articles");
+  ok(renewed.status === 200 && /Max-Age=34560000/.test(renewed.set || ""), "after a month of use it is extended automatically, so active people are never signed out");
+  await phone.go("logout", { body: {} });
+  eq((await phone.go("articles")).status, 401, "signing out ends that browser's session");
+  eq((await jordan.go("articles")).status, 200, "…without touching the person's other devices");
+
+  // removing someone
+  const people = (await owner.go("people")).people;
+  const jId = people.find((p) => p.name === "Jordan Ellis").id;
+  eq((await owner.go("people", { body: { action: "remove", id: people.find((p) => p.you).id } })).status, 400, "an owner can't remove themselves");
+  const pending = await owner.go("people", { body: { action: "link", id: jId } });
+  eq((await owner.go("people", { body: { action: "remove", id: jId } })).ok, true, "owner removes the journalist");
+  eq((await jordan.go("articles")).status, 401, "…their browser is signed out");
+  eq((await browser().go("login", { body: { token: pending.token } })).status, 401, "…and a link they hadn't used yet no longer works");
+  ok(![...kv.m.keys()].some((k) => k.includes(jId)) && ![...kv.m.keys()].some((k) => k.startsWith("inv:")), "nothing of theirs is left in storage");
+  eq((await owner.go("article", { query: `?draft=${jd.id}` })).doc.title, "Jordan's story", "their drafts stay for the team");
+  // KV can hand out stale data for up to a minute, so a request from the removed person may still be
+  // running and write a session after the removal. It must be worthless.
+  const [ghostId, ghostToken] = jordan.cookie().split("=")[1].split(".");
+  const ghostHash = crypto.createHash("sha256").update(ghostToken).digest("hex");
+  kv.m.set(`ses:${ghostId}:${ghostHash}`, { value: JSON.stringify({ at: new Date().toISOString() }) });
+  eq((await jordan.go("articles")).status, 401, "a session without its person is dead, even if one gets written after the removal");
+  eq((await jordan.go("people", { body: { action: "link" } })).status, 401, "…so a removed person can't mint themselves a new link either");
+  kv.m.delete(`ses:${ghostId}:${ghostHash}`);
+  const acts = (await owner.go("articles")).activity.map((a) => `${a.user} ${a.action} ${a.title}`);
+  ok(acts.includes("Sean added to the team: Jordan Ellis") && acts.includes("Sean removed from the team: Jordan Ellis"), "adding and removing people is in the activity log");
+
+  // a second manager
+  const co = await owner.go("people", { body: { action: "add", name: "Editor In Chief", owner: true } });
+  const chief = browser();
+  await chief.go("login", { body: { token: co.token } });
+  eq((await chief.go("people")).people.length, 2, "someone added as a team manager can manage the team too");
+  eq((await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "Editor In Chief" } })).role, "owner", "the owner key also works as a way back in for an existing manager");
+  const w = await owner.go("people", { body: { action: "add", name: "Staff Writer" } });
+  eq((await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "staff writer" } })).status, 409, "…but won't quietly turn a writer into a manager");
+  kv.get = realGet;
 }
 
 console.log(failed ? `\n${failed} failed, ${passed} passed` : `\nall ${passed} checks passed`);

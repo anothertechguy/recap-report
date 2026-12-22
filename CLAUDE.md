@@ -51,18 +51,24 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
   separate build so it can never add weight to the public pages — don't import
   editor code from `src/`, or site components into `admin/`.
 - **API**: `functions/api/*.js` (Cloudflare Pages Functions). `_middleware.js`
-  verifies the Cloudflare Access login on every request and fails closed if
-  the env isn't configured. `_lib.js` is pure logic (sanitizer, slugs, article
-  JSON); `_github.js` is the only code that talks to GitHub; `_drafts.js` the
-  only code that talks to KV.
+  gates every request: fails closed unless `DRAFTS`, `GITHUB_TOKEN` and
+  `OWNER_KEY` are set, requires a same-site `Origin` on anything that changes
+  data, and requires a session cookie on everything except `/api/login`.
+  `_auth.js` is the sign-in (no outside service, by Sean's choice — Cloudflare
+  Access wanted a card on file): owner signs in with `OWNER_KEY`, adds people
+  on the Team page, each gets a one-time link; only token hashes are stored.
+  `_lib.js` is pure logic (sanitizer, slugs, article JSON); `_github.js` is the
+  only code that talks to GitHub; `_drafts.js`/`_auth.js` the only code that
+  talks to KV.
 - **Where things live**: drafts, unpublished photo uploads and the activity
   log are in Cloudflare KV (binding `DRAFTS`) — private. Publishing is one
   atomic commit to `main` via the Git Data API (article JSON + new photos).
-  **The repo is public: never write a journalist's email or a draft into it.**
+  **The repo is public: never write a journalist's name or a draft into it.**
   Commit messages from the editor carry the headline only.
 - **Local**: `npm run admin` runs the real editor + API against on-disk
   stand-ins (`scripts/admin-dev-plugin.mjs`; drafts in `.admin-dev/`, "publish"
-  writes into this checkout). `node scripts/test-admin-api.mjs` is the
+  writes into this checkout; set `OWNER_KEY=<24+ chars>` to exercise the real
+  sign-in). `node scripts/test-admin-api.mjs` is the
   server-side test suite (also runs in `verify`). Change the API → run it.
 - **Article HTML the editor writes**: `<p>`, `<h2>/<h3>`, `<blockquote>`,
   lists, links, and photos as `<img class="inline-figure" loading="lazy"

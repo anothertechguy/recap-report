@@ -32,5 +32,5 @@ export const onRequestGet = handler(async ({ env, data }) => {
     else deleteRequest(env, m.id).catch(() => {});
   }
 
-  return { me: data.user, published, drafts, requests, activity };
+  return { me: data.user, role: data.role || "writer", published, drafts, requests, activity };
 });

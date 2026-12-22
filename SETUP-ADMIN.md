@@ -1,14 +1,17 @@
 # The editor (`/admin`) — one-time setup (Sean's checklist)
 
-The editor's code ships with the site, but it stays locked until the steps
-below are done: until then every action answers "not configured" (it fails
-closed — nothing is exposed). About 20 minutes, all on free plans, and
-**nothing here uses a paid API**.
+The editor's code is already live with the site, but it stays locked until
+three settings exist in Cloudflare: until then every action answers "not
+configured" (it fails closed — nothing is exposed). About 10 minutes, free
+plans only, no card needed anywhere, and **nothing here uses a paid API**.
+
+Open `therecapreport.com/admin` at any point — it lists which of the three
+settings are still missing.
 
 ## How it works (30-second version)
 
 ```
-journalist ──▶ therecapreport.com/admin        (Cloudflare Access: email-code login)
+journalist ──▶ therecapreport.com/admin        (signed in with a personal link)
                   │
                   ├─ Save draft / add photo ──▶ Cloudflare KV   (private, instant, never public)
                   │
@@ -23,15 +26,17 @@ journalist ──▶ therecapreport.com/admin        (Cloudflare Access: email-c
   back. "Unpublish" turns it back into a draft.
 - **Two people at once** can't overwrite each other: the second one to save
   is told who saved first and chooses what to do.
+- **Signing in** needs no outside service: you add each journalist by name on
+  the editor's Team page and send them the personal link it gives you.
 
 ## 1. A place for drafts (Cloudflare KV)
 
 Cloudflare dashboard → **Storage & Databases → KV → Create** a namespace
 named `recap-drafts`.
 
-Then **Workers & Pages → the recap-report project → Settings → Bindings → Add
-→ KV namespace**: variable name **`DRAFTS`** (exactly), namespace
-`recap-drafts`. Add it for Production.
+Then **Workers & Pages → recap-report → Settings → Bindings → Add → KV
+namespace**: variable name **`DRAFTS`** (exactly), namespace `recap-drafts`.
+Production only.
 
 ## 2. A GitHub token (lets the editor publish)
 
@@ -42,71 +47,74 @@ github.com → Settings → Developer settings → **Fine-grained tokens** → G
 - Expiration: 1 year (put a reminder on your calendar; when it lapses,
   publishing fails with "Sean needs to check the setup")
 
-Keep the token for step 3. Don't paste it into chat or commit it anywhere.
+Don't paste the token into chat or commit it anywhere — it goes straight
+into Cloudflare in step 3.
 
-## 3. Cloudflare Pages environment variables
+## 3. Two secrets in Cloudflare
 
-Workers & Pages → recap-report → Settings → **Variables and Secrets** (Production):
+Workers & Pages → recap-report → Settings → **Variables and Secrets** →
+Production → add both as type **Secret**:
 
-| Variable | Value | Type |
-|---|---|---|
-| `GITHUB_TOKEN` | the token from step 2 | **Secret** |
-| `ACCESS_TEAM_DOMAIN` | `<your-team>.cloudflareaccess.com` (from step 4) | Text |
-| `ACCESS_AUD` | the Access app's Audience (AUD) tag (from step 4) | Text |
+| Name | Value |
+|---|---|
+| `GITHUB_TOKEN` | the token from step 2 |
+| `OWNER_KEY` | a long random key, 24+ characters — `/admin` offers a freshly made one with a Copy button. **Save it in your password manager too**: it is how you sign in the first time, and your way back in if you ever lose access. |
 
-## 4. The login wall (Cloudflare Access)
+Then **Deployments → latest production deployment → ⋯ → Retry deployment**
+so the three settings take effect.
 
-Cloudflare dashboard → **Zero Trust** (first time: pick a team name — that
-gives you `<team>.cloudflareaccess.com` — and choose the **Free** plan.
-Cloudflare asks for a payment method at this step even though Free is $0 and
-capped at 50 people, so it can't grow into a bill) → Access → Applications → Add:
+## 4. Sign in and add the team
 
-- Type: **Self-hosted**. One app, two paths — add both as application domains:
-  `therecapreport.com/admin` and `therecapreport.com/api`
-- Identity: **One-time PIN** (a code emailed to them — no passwords to manage)
-- Policy: Allow → Include → **Emails** → every journalist's email, plus yours.
-  This list *is* the user list: add someone here to give them access, remove
-  them to take it away. (Free for up to 50 people.)
-- Session duration: 24 hours is fine, a week is friendlier.
-- Copy the app's **Audience (AUD) tag** (Overview tab) into step 3.
+1. Open `therecapreport.com/admin` → **I run this site** → your name + the
+   owner key. That browser stays signed in.
+2. **Team → Add someone** → type the journalist's name → you get a sign-in
+   link. Send it to them by text or email. Opening it signs them in; there is
+   no password and nothing for them to set up.
+3. Tick **Can also add and remove people** for anyone who should manage the
+   team too (the client, for instance).
 
-Then **Deployments → Retry deployment** on the latest one so the settings
-from steps 1–4 take effect.
+Good to know:
+- A link works **once** and for **7 days**. It's a key — only send it to the
+  person it's for. Need another (new phone, expired, lost)? **New sign-in
+  link** next to their name; they can also make one for their own second
+  device under **Account**.
+- People stay signed in as long as they use the editor at least once every
+  13 months.
+- **Remove** signs someone out on every device immediately (within a
+  minute) and kills any unused link. Their drafts and articles stay.
+- Lost every signed-in browser? Sign in with the owner key again. Owner key
+  leaked? Replace `OWNER_KEY` in Cloudflare and redeploy, then look over
+  the Team page and remove anyone you don't recognize. Sessions that already
+  exist keep working, so nobody on the team is locked out.
 
 ## 5. Let the token push to `main`
 
 The editor publishes by committing straight to `main` with your token — the
-same thing you do when you push. If `main` has a branch-protection rule:
-github.com → the repo → Settings → Branches → the `main` rule → make sure
-**"Do not allow bypassing the above settings" is off** (so you, the owner,
-and therefore your token, can push). If publishing ever says "GitHub refused
-the publish", this is the first place to look.
+same thing you do when you push. `main` currently requires the `verify`
+check for everyone **except admins**, which is exactly right: leave "Do not
+allow bypassing the above settings" **off**. If publishing ever says "GitHub
+refused the publish", this is the first place to look.
 
 `verify` still runs on every push to `main` and will email you if a publish
 ever produces bad data — and a failed Cloudflare build never replaces the
 live site, it just doesn't go out.
 
-## 6. Clean up the old pipeline (optional)
-
-The previous portal used an Anthropic API key in GitHub Actions. That
-workflow is gone; if you ever added the secret, remove it:
-
-    gh secret delete ANTHROPIC_API_KEY --repo anothertechguy/recap-report
-
 ## Test before you hand it over
 
-1. Open `therecapreport.com/admin` in a private window → you get the
-   email-code login; an email that isn't on the list is refused.
+1. Open `therecapreport.com/admin` in a private window → it says you're not
+   signed in. Sign in with the owner key in your normal window.
 2. **New article** → headline "TEST — delete me", a line of text, a category
-   → **Save draft**. Close the tab, reopen `/admin`: it's under Drafts.
+   → **Save draft**. Go back: it's under Drafts.
 3. Open it → **Publish** (no photo). The banner should go from "rebuilding"
    to "It's live" in about two minutes. Check the site.
 4. Open it again from Published → add a cover photo and a photo in the text
    → **Update live article**. Check the site again.
 5. ⋯ → **Unpublish**, confirm it's gone from the site, then ⋯ → **Delete draft**.
+6. Team → add "Test Person" → open their link in the private window → it
+   signs in. Remove them → reload the private window → signed out.
 
 If step 3 fails with "GitHub refused the publish", revisit step 5; with "not
-configured", revisit steps 1 and 3 and redeploy.
+configured", `/admin` says which setting is missing.
 
 ## Trying it on your own computer (no accounts needed)
 
@@ -114,9 +122,9 @@ configured", revisit steps 1 and 3 and redeploy.
 
 Runs the real editor against stand-ins on disk: "publishing" writes into
 `content/articles/` and `public/images/` in your checkout, drafts go to
-`.admin-dev/` (git-ignored), and there's no login. Good for seeing changes to
-the editor before they ship. `node scripts/test-admin-api.mjs` runs the
-server-side tests.
+`.admin-dev/` (git-ignored), and you're signed in automatically. Good for
+seeing changes to the editor before they ship. `node scripts/test-admin-api.mjs`
+runs the server-side tests.
 
 ## "Send to the desk" — formatting help without any API bill
 
@@ -138,9 +146,12 @@ subscription, not on API credits.
     100,000 reads a day, 1 GB.
   - Pages: 500 builds a month — every publish or update is one build.
   - Editor API calls: 100,000 a day.
-  - Access: 50 people.
 - The GitHub token expires yearly (step 2). Nothing else needs maintenance.
 - Who did what is on the editor's front page under "Recent activity" (kept
   180 days). Commit messages deliberately don't name the journalist.
 - Every publish is a normal commit, so anything can be undone with
   `git revert` if it ever comes to that.
+- Want the emailed-code login instead (Cloudflare Access)? It's stronger —
+  nothing to forward or leak — but Cloudflare asks for a card on file to
+  turn it on, which is why this site uses its own sign-in. It can be put in
+  front of `/admin` and `/api` later without changing the editor.

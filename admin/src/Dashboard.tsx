@@ -1,18 +1,24 @@
 // The front page of the editor: what's in progress, what's live, who did what.
 import { useEffect, useMemo, useState } from "react";
-import { FilePlus2, Loader2, RefreshCw, Search } from "lucide-react";
-import { api, ago, who, withRecentDrafts, type Overview } from "./api";
+import { FilePlus2, Loader2, RefreshCw, Search, Users } from "lucide-react";
+import { api, ago, who, withRecentDrafts, ApiError, type Overview } from "./api";
+import { SignIn, NotSetUp } from "./Gate";
 import type { Target } from "./EditorScreen";
 
 export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
+  const [gate, setGate] = useState<ApiError | null>(null); // signed out, or the site isn't set up yet
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
 
   const load = async () => {
-    setLoading(true); setError("");
-    try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts) }); } catch (e: any) { setError(e?.message || "Couldn't load the articles."); } finally { setLoading(false); }
+    setLoading(true); setError(""); setGate(null);
+    try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts) }); }
+    catch (e: any) {
+      if (e instanceof ApiError && (e.status === 401 || (e.status === 503 && e.data?.setup))) { setData(null); setGate(e); }
+      else setError(e?.message || "Couldn't load the articles.");
+    } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
 
@@ -21,13 +27,16 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
     return (data?.published || []).filter((a) => !needle || `${a.title} ${a.category} ${a.byline}`.toLowerCase().includes(needle));
   }, [data, q]);
 
+  if (gate) return gate.status === 401 ? <SignIn onDone={load} /> : <NotSetUp error={gate} onRetry={load} />;
+
   return (
     <div className="min-h-screen bg-neutral-50">
       <header className="bg-white border-b border-neutral-200">
         <div className="max-w-5xl mx-auto px-4 h-16 flex items-center gap-4">
           <h1 className="font-headline text-xl font-bold">The Recap Report <span className="text-neutral-400 font-body font-medium text-base">· Editor</span></h1>
           <span className="flex-1" />
-          {data && <span className="text-sm text-neutral-500 hidden sm:inline">Signed in as {data.me}</span>}
+          {data && <span className="text-sm text-neutral-500 hidden md:inline">Signed in as {data.me}</span>}
+          {data && <button className="rr-btn-quiet" onClick={() => { location.hash = "#/team"; }}><Users size={16} /> <span className="hidden sm:inline">{data.role === "owner" ? "Team" : "Account"}</span></button>}
           <button className="rr-btn" onClick={() => onOpen({ kind: "new" })}><FilePlus2 size={16} /> New article</button>
         </div>
       </header>

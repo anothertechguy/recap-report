@@ -1,80 +1,45 @@
-// Auth gate for every /api/* request. Cloudflare Access sits in front of
-// /admin and /api and injects a signed JWT; we verify its signature against
-// the team's public keys, plus expiry, audience, and issuer. If the Access
-// env vars aren't configured yet, everything is rejected (fail closed) —
-// a deploy without Access set up exposes nothing.
+// The gate in front of every /api/* request.
+//
+//  1. Until the site owner has finished setup (see SETUP-ADMIN.md) everything
+//     is refused — a deploy without its settings exposes nothing.
+//  2. Anything that changes data must come from the editor's own pages.
+//  3. Every request except signing in needs a valid session cookie (_auth.js).
+import { json } from "./_lib.js";
+import { COOKIE, cookieFrom, readSession, renewIfDue, sessionCookie, ownerKeyOk } from "./_auth.js";
 
-let jwksCache = { keys: null, fetched: 0 };
-
-function b64urlToBytes(s) {
-  s = s.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = s.length % 4 ? "=".repeat(4 - (s.length % 4)) : "";
-  const bin = atob(s + pad);
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
-}
-
-const deny = (msg, status) =>
-  new Response(JSON.stringify({ error: msg }), {
-    status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
+const NO_SESSION_NEEDED = new Set(["/api/login"]);
 
 export async function onRequest(context) {
   const { request, env } = context;
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !env.GITHUB_TOKEN || !env.DRAFTS) {
-    return deny("The editor is not configured yet (see SETUP-ADMIN.md).", 503);
-  }
-  // Anything that changes data must come from the editor's own pages (blocks
-  // another site from posting on a signed-in journalist's behalf).
+
+  const missing = [!env.DRAFTS && "DRAFTS", !env.GITHUB_TOKEN && "GITHUB_TOKEN", !ownerKeyOk(env) && "OWNER_KEY"].filter(Boolean);
+  if (missing.length) return json({ error: "The editor is not configured yet (see SETUP-ADMIN.md).", setup: true, missing }, 503);
+
+  // Blocks another website from acting on a signed-in journalist's behalf.
   if (request.method !== "GET" && request.method !== "HEAD") {
     const origin = request.headers.get("Origin");
     let sameSite = false;
     try { sameSite = !!origin && new URL(origin).host === new URL(request.url).host; } catch { /* malformed Origin */ }
-    if (!sameSite) return deny("Bad request origin.", 403);
+    if (!sameSite) return json({ error: "Bad request origin." }, 403);
   }
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!token) return deny("Not signed in.", 401);
-  try {
-    const [h, p, sig] = token.split(".");
-    const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(h)));
-    const payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(p)));
-    const now = Math.floor(Date.now() / 1000);
-    if (!(payload.exp > now)) throw new Error("expired");
-    if (payload.nbf && payload.nbf > now + 60) throw new Error("nbf");
-    if (![].concat(payload.aud).includes(env.ACCESS_AUD)) throw new Error("aud");
-    if (payload.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) throw new Error("iss");
 
-    const loadKeys = async () => {
-      const r = await fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`);
-      if (!r.ok) throw new Error("certs");
-      jwksCache = { keys: (await r.json()).keys || [], fetched: Date.now() };
-    };
-    if (!jwksCache.keys || Date.now() - jwksCache.fetched > 3600_000) await loadKeys();
-    let jwk = jwksCache.keys.find((k) => k.kid === header.kid);
-    // Cloudflare rotates its signing keys; look again (at most once a minute) before refusing.
-    if (!jwk && Date.now() - jwksCache.fetched > 60_000) {
-      await loadKeys();
-      jwk = jwksCache.keys.find((k) => k.kid === header.kid);
-    }
-    if (!jwk) throw new Error("kid");
-    const key = await crypto.subtle.importKey(
-      "jwk",
-      jwk,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
-    const ok = await crypto.subtle.verify(
-      "RSASSA-PKCS1-v1_5",
-      key,
-      b64urlToBytes(sig),
-      new TextEncoder().encode(`${h}.${p}`),
-    );
-    if (!ok) throw new Error("sig");
-    if (!payload.email) throw new Error("email");
-    context.data.user = String(payload.email).toLowerCase();
-  } catch {
-    return deny("Not signed in.", 401);
-  }
-  return context.next();
+  if (NO_SESSION_NEEDED.has(new URL(request.url).pathname.replace(/\/+$/, ""))) return context.next();
+
+  let session = null;
+  try { session = await readSession(env, cookieFrom(request)); } catch (e) { console.error("session read failed", e); }
+  if (!session) return json({ error: "Not signed in.", signedOut: true }, 401);
+  context.data.user = session.name;
+  context.data.userId = session.userId;
+  context.data.role = session.role;
+  context.data.session = session;
+
+  const response = await context.next();
+  let renewed = false;
+  try { renewed = await renewIfDue(env, session); } catch (e) { console.error("session renew failed", e); }
+  if (!renewed) return response;
+  const out = new Response(response.body, response);
+  out.headers.append("Set-Cookie", sessionCookie(cookieFrom(request)));
+  return out;
 }
+
+export { COOKIE };
