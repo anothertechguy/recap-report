@@ -262,4 +262,10 @@ export const imageDims: Record<string, [number, number]> = {
   "/images/2026/07/wingate-back2school-barber.jpg": [1082, 1600],
   "/images/2026/07/wingate-back2school-firefighters.jpg": [1600, 1102],
   "/images/2026/07/wingate-back2school-superhero-group.jpg": [1600, 905],
+  "/images/2026/10/bronner-icon-awards-audience.jpg": [1600, 1067],
+  "/images/2026/10/bronner-icon-awards-bronner-family-red-carpet.jpg": [1600, 1504],
+  "/images/2026/10/bronner-icon-awards-cameal-harris-red-carpet.jpg": [1200, 1470],
+  "/images/2026/10/bronner-icon-awards-derrick-rutledge-red-carpet.jpg": [1400, 1716],
+  "/images/2026/10/bronner-icon-awards-hair-production-stage.jpg": [1600, 1067],
+  "/images/2026/10/bronner-icon-awards-kelly-keith-podium.jpg": [1600, 1067],
 };

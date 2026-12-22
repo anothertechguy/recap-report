@@ -1,47 +1,57 @@
-/* Data integrity check for src/lib/articles.ts — run before every publish.
-   Verifies: parseable dates, unique ids/slugs, valid categories, and that
-   every referenced image exists in public/images/. */
+/* Data integrity check for content/articles/*.json — run before every publish
+   (CI runs it on every push to main too). Verifies: valid JSON, file name =
+   slug, unique ids/slugs, parseable dates, valid categories, that every
+   referenced image exists in public/images/, and that each has its -800
+   sibling (the site's <img srcset> points at it for phones). */
 const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const src = fs.readFileSync(path.join(ROOT, "src/lib/articles.ts"), "utf8");
-
+const DIR = path.join(ROOT, "content/articles");
 const VALID_CATS = ["Entertainment", "Lifestyle", "Business", "Health And Beauty", "Top 10", "Food", "Fashion"];
+const UPLOADS = /https:\/\/therecapreport\.com\/wp-content\/uploads\/([^\s"'\\<>)]+)/g;
+
 let errors = 0;
 const fail = (msg) => { errors++; console.error("✗ " + msg); };
 
-// --- ids, slugs, dates, categories (regex over the data file)
-const ids = [...src.matchAll(/"id": "(\d+)"/g)].map((m) => m[1]);
-const slugs = [...src.matchAll(/"slug": "([^"]+)"/g)].map((m) => m[1]);
-const dates = [...src.matchAll(/"date": "([^"]+)"/g)].map((m) => m[1]);
-const cats = [...src.matchAll(/"category": "([^"]+)"/g)].map((m) => m[1]);
+const files = fs.readdirSync(DIR).filter((f) => f.endsWith(".json")).sort();
+const ids = new Map(), slugs = new Map(), refs = new Set();
 
-const dupes = (arr) => arr.filter((x, i) => arr.indexOf(x) !== i);
-dupes(ids).forEach((d) => fail(`duplicate id: ${d}`));
-dupes(slugs).forEach((d) => fail(`duplicate slug: ${d}`));
-dates.forEach((d) => { if (isNaN(new Date(d).getTime())) fail(`unparseable date: "${d}"`); });
-cats.forEach((c) => { if (!VALID_CATS.includes(c)) fail(`invalid category: "${c}"`); });
-slugs.forEach((s) => { if (!/^[a-z0-9-]+$/.test(s)) fail(`slug has invalid characters: "${s}"`); });
+for (const f of files) {
+  let a;
+  try { a = JSON.parse(fs.readFileSync(path.join(DIR, f), "utf8")); }
+  catch (e) { fail(`${f}: not valid JSON (${e.message})`); continue; }
 
-// --- every referenced wp-content image must exist locally
-const imgUrls = [...new Set(src.match(/https:\/\/therecapreport\.com\/wp-content\/uploads\/[^\s"'\\<>)]+/g) || [])];
-let missing = 0;
-for (const u of imgUrls) {
-  const rel = decodeURIComponent(u.split("/wp-content/uploads/")[1]);
-  if (!fs.existsSync(path.join(ROOT, "public/images", rel))) { missing++; fail(`image missing on disk: ${rel}`); }
+  for (const k of ["id", "title", "slug", "category", "content"]) {
+    if (typeof a[k] !== "string" || !a[k].trim()) fail(`${f}: missing "${k}"`);
+  }
+  if (a.slug && f !== a.slug + ".json") fail(`${f}: file name must be "<slug>.json" (slug is "${a.slug}")`);
+  if (a.slug && !/^[a-z0-9-]+$/.test(a.slug)) fail(`${f}: slug has invalid characters`);
+  if (ids.has(a.id)) fail(`duplicate id "${a.id}": ${f} and ${ids.get(a.id)}`); else ids.set(a.id, f);
+  if (slugs.has(a.slug)) fail(`duplicate slug "${a.slug}": ${f} and ${slugs.get(a.slug)}`); else slugs.set(a.slug, f);
+  // (one imported WordPress article has no date; it simply sorts last)
+  if (a.date && isNaN(new Date(a.date).getTime())) fail(`${f}: unparseable date "${a.date}"`);
+  if (a.publishedAt && isNaN(Date.parse(a.publishedAt))) fail(`${f}: unparseable publishedAt "${a.publishedAt}"`);
+  if (!VALID_CATS.includes(a.category)) fail(`${f}: invalid category "${a.category}"`);
+  if (!Array.isArray(a.categories) || !a.categories.length) fail(`${f}: "categories" must be a non-empty list`);
+  else {
+    a.categories.forEach((c) => { if (!VALID_CATS.includes(c)) fail(`${f}: invalid category "${c}" in categories`); });
+    if (a.categories[0] !== a.category) fail(`${f}: categories[0] must be the primary category`);
+  }
+  if (a.author !== undefined && (typeof a.author !== "object" || typeof a.author.name !== "string")) fail(`${f}: "author" must be { "name": "…" } or omitted`);
+
+  for (const m of `${a.image || ""} ${a.content || ""}`.matchAll(UPLOADS)) refs.add(m[1]);
 }
 
-// -800 variant check: every referenced png/jpg must have an 800px sibling (public/images/<x>-800.<ext>)
-// because the site's <img srcset> points at it. Make one with:  sips -Z 800 <file> --out <name>-800.<ext>
-try {
-  const fs = require("fs"), path = require("path");
-  const src = fs.readFileSync(path.join(__dirname, "..", "src", "lib", "articles.ts"), "utf8");
-  const refs = [...new Set([...src.matchAll(/https:\/\/therecapreport\.com\/wp-content\/uploads\/([^"'\s)]+\.(?:png|jpe?g))/gi)].map(m => m[1]))];
-  const missing = refs.filter(r => !fs.existsSync(path.join(__dirname, "..", "public", "images", decodeURIComponent(r).replace(/\.(png|jpe?g)$/i, "-800.$1"))));
-  if (missing.length) { console.error(`✗ ${missing.length} image(s) have no -800 variant (srcset would 404 on phones):\n  ` + missing.slice(0, 10).join("\n  ")); process.exitCode = 1; }
-  else console.log(`✓ -800 image variants present for all ${refs.length} referenced images`);
-} catch (e) { console.error("variant check failed:", e.message); }
+// --- every referenced image must exist locally, with its -800 sibling
+let missing = 0, noVariant = 0;
+for (const r of refs) {
+  const rel = decodeURIComponent(r);
+  if (!fs.existsSync(path.join(ROOT, "public/images", rel))) { missing++; fail(`image missing on disk: ${rel}`); continue; }
+  if (/\.(png|jpe?g)$/i.test(rel) && !fs.existsSync(path.join(ROOT, "public/images", rel.replace(/\.(png|jpe?g)$/i, "-800.$1")))) {
+    noVariant++; fail(`image has no -800 variant (srcset would 404 on phones): ${rel}`);
+  }
+}
 
-console.log(`\narticles: ${ids.length} | image refs: ${imgUrls.length} (${missing} missing) | errors: ${errors}`);
+console.log(`\narticles: ${files.length} | image refs: ${refs.size} (${missing} missing, ${noVariant} without -800) | errors: ${errors}`);
 process.exit(errors ? 1 : 0);
