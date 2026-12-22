@@ -2,7 +2,7 @@
 // publish controls. Used for new articles, drafts and live articles alike.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, CloudUpload, ExternalLink, ImagePlus, Loader2, MoreHorizontal, Send, Trash2, X } from "lucide-react";
-import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, who, type Doc } from "./api";
+import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, noteDraftSaved, noteDraftRemoved, type Doc } from "./api";
 import { showPhoto, uploadPhoto } from "./photos";
 import RichText from "./RichText";
 
@@ -137,6 +137,7 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
       clearBackup(m);
       const next: Mode = { kind: "draft", id: r.id, version: r.version };
       setMode(next); setSaved(d); setSavedAt(r.updatedAt);
+      noteDraftSaved({ id: r.id, title: d.title, updatedAt: r.updatedAt, updatedBy: "you" });
       if (!existing) { history.replaceState(null, "", `#/draft/${r.id}`); }
       if (!opts.quiet) setNote("Draft saved. Only the team can see it.");
     } catch (e: any) {
@@ -172,6 +173,7 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
     try {
       const r = await api.publish(m.kind === "published" ? { slug: m.slug, doc: d, baseVersion: m.version, force } : { draftId: m.kind === "draft" ? m.id : undefined, doc: d });
       clearBackup(m);
+      if (m.kind === "draft") noteDraftRemoved(m.id);
       if (d.byline.trim()) localStorage.setItem(BYLINE_KEY, d.byline.trim());
       setMode({ kind: "published", slug: r.slug, version: r.version });
       setSaved(d); setSavedAt(new Date().toISOString());
@@ -205,17 +207,17 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
   const unpublish = async () => {
     if (!mode || mode.kind !== "published") return;
     setBusy("working"); setError("");
-    try { const r = await api.unpublish(mode.slug); clearBackup(mode); onOpen({ kind: "draft", id: r.draftId }); } catch (e) { fail(e); } finally { setBusy(""); }
+    try { const r = await api.unpublish(mode.slug); clearBackup(mode); noteDraftSaved({ id: r.draftId, title: doc.title, updatedAt: new Date().toISOString(), updatedBy: "you", originSlug: mode.slug }); onOpen({ kind: "draft", id: r.draftId }); } catch (e) { fail(e); } finally { setBusy(""); }
   };
   const removeDraft = async () => {
     if (!mode) return;
     setBusy("working"); setError("");
-    try { if (mode.kind === "draft") await api.remove(mode.id); clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
+    try { if (mode.kind === "draft") { await api.remove(mode.id); noteDraftRemoved(mode.id); } clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
   };
   const sendToDesk = async () => {
     if (!mode || mode.kind === "published") return;
     setBusy("working"); setError(""); setDialog(null);
-    try { await api.request({ draftId: mode.kind === "draft" ? mode.id : undefined, doc, note: deskNote }); clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
+    try { await api.request({ draftId: mode.kind === "draft" ? mode.id : undefined, doc, note: deskNote }); if (mode.kind === "draft") noteDraftRemoved(mode.id); clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
   };
   const leave = () => {
     if (dirty && mode?.kind === "published") setDialog({ type: "confirm", title: "Leave without updating?", body: "Your changes to this live article haven't been published. This browser will keep them for you to restore next time you open it.", action: "Leave", run: onExit });

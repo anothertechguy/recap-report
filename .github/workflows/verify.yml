@@ -1,7 +1,7 @@
 # The quality gate for therecapreport.com. Runs on every PR and every push to
-# main. Branch protection requires the "verify" job to pass before any PR can
-# merge — this is what makes it impossible for the admin portal (or anyone)
-# to publish a change that breaks the site.
+# main — including every publish from the editor (/admin), which commits
+# straight to main. A red run here means a publish produced bad data or the
+# site/editor no longer builds; Cloudflare keeps serving the last good deploy.
 name: verify
 
 on:
@@ -25,8 +25,14 @@ jobs:
       - name: Article data integrity
         run: node scripts/check-articles.cjs
 
+      - name: Editor API tests
+        run: node scripts/test-admin-api.mjs
+
       - name: Build
         run: npm run build
+
+      - name: Editor builds
+        run: FORCE_ADMIN=1 node scripts/build-admin.mjs
 
       - name: Smoke test (site actually serves)
         run: |

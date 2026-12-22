@@ -1,5 +1,5 @@
 // Works out which photos a publish has to carry into the repo.
-import { HttpError, imageRefs, variant800, hasVariant } from "./_lib.js";
+import { HttpError, imageRefs, variant800, hasVariant, isImagePath } from "./_lib.js";
 import { getImage, deleteImage } from "./_drafts.js";
 
 const MAX_NEW = 20; // keeps one publish inside Cloudflare's per-request limits
@@ -18,6 +18,7 @@ export async function planImages(env, files, doc, cache) {
     return cache.get(rel);
   };
   for (const rel of imageRefs(doc.image, doc.content)) {
+    if (!isImagePath(rel)) throw new HttpError(400, "One of the photo addresses in this article isn't valid. Remove that photo and add it again.");
     const wanted = hasVariant(rel) ? [rel, variant800(rel)] : [rel];
     for (const r of wanted) {
       if (inRepo(r)) continue;

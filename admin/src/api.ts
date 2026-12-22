@@ -86,3 +86,42 @@ export function ago(iso?: string): string {
   return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 export const who = (email?: string) => (email ? email.split("@")[0] : "");
+
+// ---- Draft storage can take up to a minute to show a change in its listing.
+// The dashboard overlays what this browser just did so a draft you saved is
+// there when you go back, and one you published or deleted is not.
+const RECENT_KEY = "rr-recent-drafts";
+const RECENT_MS = 120_000;
+type Recent = { saved: Record<string, DraftRow & { t: number }>; removed: Record<string, number> };
+const readRecent = (): Recent => {
+  try {
+    const r = JSON.parse(sessionStorage.getItem(RECENT_KEY) || "null") as Recent | null;
+    if (r?.saved && r?.removed) return r;
+  } catch { /* fall through */ }
+  return { saved: {}, removed: {} };
+};
+const writeRecent = (r: Recent) => { try { sessionStorage.setItem(RECENT_KEY, JSON.stringify(r)); } catch { /* fine */ } };
+export function noteDraftSaved(row: DraftRow) {
+  const r = readRecent();
+  r.saved[row.id] = { ...row, t: Date.now() };
+  delete r.removed[row.id];
+  writeRecent(r);
+}
+export function noteDraftRemoved(id: string) {
+  const r = readRecent();
+  delete r.saved[id];
+  r.removed[id] = Date.now();
+  writeRecent(r);
+}
+export function withRecentDrafts(drafts: DraftRow[]): DraftRow[] {
+  const r = readRecent(), now = Date.now();
+  const out = drafts.filter((d) => !(r.removed[d.id] && now - r.removed[d.id] < RECENT_MS));
+  for (const s of Object.values(r.saved)) {
+    if (now - s.t > RECENT_MS) continue;
+    const i = out.findIndex((d) => d.id === s.id);
+    const { t, ...row } = s;
+    if (i < 0) out.unshift(row);
+    else if (String(out[i].updatedAt || "") < String(row.updatedAt || "")) out[i] = row;
+  }
+  return out;
+}

@@ -1,8 +1,14 @@
 # The Recap Report — therecapreport.com
 
-React 18 + Vite 8 + Tailwind news site. **No backend, no CMS** — all articles
-live in `src/lib/articles.ts` and all images in `public/images/`. The old
-WordPress site is retired; this repo is the only source of truth.
+React 18 + Vite 8 + Tailwind news site. **No CMS and no database for the public
+site** — every article is one JSON file in `content/articles/` and all images
+live in `public/images/`. The old WordPress site is retired; this repo is the
+only source of truth for what's published.
+
+Articles get into the repo two ways, and both write the same files:
+- **The editor at `/admin`** — journalists write, save drafts, publish and edit
+  there (see "The editor" below and SETUP-ADMIN.md).
+- **You (Claude) or Sean**, by adding a JSON file (see ADDING-ARTICLES.md).
 
 ## Deployments (both auto-deploy on push to main)
 - **Production**: Cloudflare Pages → therecapreport.com (builds with `CF_PAGES=1`, base `/`)
@@ -12,25 +18,60 @@ Never hardcode either base path — use `import.meta.env.BASE_URL`. Images in
 article data use `https://therecapreport.com/wp-content/uploads/...` URLs which
 are rewritten to local `/images/` at runtime (see `localize` in articles.ts).
 
-## Adding a new article (the most common task)
+## Adding a new article by hand (when Sean supplies text + photos)
 
-The user typically supplies raw text and image files. Follow
-**ADDING-ARTICLES.md** for the entry template. Key rules:
+Follow **ADDING-ARTICLES.md** for the file template. Key rules:
 
 1. Copy image files into `public/images/<year>/<month>/` and reference them with
-   the WP-style URL convention above.
-2. Add the entry to the TOP of `rawArticles` in `src/lib/articles.ts` with the
-   next unused `id`. Format the body as HTML: `<p>` paragraphs, `<h2>` subheads.
+   the WP-style URL convention above. **Every png/jpg needs an `-800` sibling**
+   (see "Build & performance").
+2. Create `content/articles/<slug>.json` — the file name must equal the `slug`.
+   Body is HTML: `<p>` paragraphs, `<h2>` subheads. Nothing else needs editing;
+   `src/lib/articles.ts` picks every file up with `import.meta.glob`.
 3. The `date` field ("June 22, 2026" format) controls homepage placement —
-   articles are auto-sorted newest-first; the 3 newest become the hero.
+   articles are sorted newest-first (ties broken by `publishedAt`); the 3 newest
+   become the hero.
 4. `category` must be one of: Entertainment, Lifestyle, Business,
    Health And Beauty, Top 10, Food, Fashion. Ask the user if unclear.
 5. Verify before pushing (all three must pass):
-   - `node scripts/check-articles.cjs` — data integrity (dates, slugs, images)
+   - `node scripts/check-articles.cjs` — data integrity (JSON, dates, slugs,
+     images and their `-800` siblings). It exits non-zero on any problem.
    - `npm run build` — must compile
    - `npm run preview` — check the homepage hero and the new article page in a
      browser (text renders, images load, category chip correct)
 6. Push to main only after verification; that IS the production deploy.
+
+`content/requests/*.json` are drafts journalists handed over for formatting
+("Send to the desk" in the editor). Use the `desk-requests` skill for those.
+
+## The editor (`/admin`) — added 2026-12-22
+
+- **Source**: `admin/` (its own Vite app: `vite.admin.config.ts` → `dist/admin`,
+  built last by `npm run build`, Cloudflare builds only). It is deliberately a
+  separate build so it can never add weight to the public pages — don't import
+  editor code from `src/`, or site components into `admin/`.
+- **API**: `functions/api/*.js` (Cloudflare Pages Functions). `_middleware.js`
+  verifies the Cloudflare Access login on every request and fails closed if
+  the env isn't configured. `_lib.js` is pure logic (sanitizer, slugs, article
+  JSON); `_github.js` is the only code that talks to GitHub; `_drafts.js` the
+  only code that talks to KV.
+- **Where things live**: drafts, unpublished photo uploads and the activity
+  log are in Cloudflare KV (binding `DRAFTS`) — private. Publishing is one
+  atomic commit to `main` via the Git Data API (article JSON + new photos).
+  **The repo is public: never write a journalist's email or a draft into it.**
+  Commit messages from the editor carry the headline only.
+- **Local**: `npm run admin` runs the real editor + API against on-disk
+  stand-ins (`scripts/admin-dev-plugin.mjs`; drafts in `.admin-dev/`, "publish"
+  writes into this checkout). `node scripts/test-admin-api.mjs` is the
+  server-side test suite (also runs in `verify`). Change the API → run it.
+- **Article HTML the editor writes**: `<p>`, `<h2>/<h3>`, `<blockquote>`,
+  lists, links, and photos as `<img class="inline-figure" loading="lazy"
+  decoding="async" …>`, wrapped in `<figure class="rr-photo">…<figcaption>`
+  when captioned. The server rebuilds all HTML from an allowlist
+  (`sanitizeHtml`) because article bodies are pre-rendered untouched.
+- An article with no cover uses `…/uploads/site/cover-placeholder.jpg`; the
+  editor shows that as "no cover yet". Don't delete `public/images/site/`.
+- No paid API is used anywhere. Don't add one (Sean's rule).
 
 ## Gotchas
 - `public/404.html` is for GitHub Pages only — the build strips it from
@@ -39,9 +80,16 @@ The user typically supplies raw text and image files. Follow
 - `npm test` is broken (vitest not installed) — don't rely on it.
 - The newsletter signup form is cosmetic; it does not store emails.
 - `src/pages export from real site/` is dead reference data, not imported.
+- `generate-articles.cjs` and `scripts/import-from-wp.cjs` predate the
+  per-article files (they emit the old `rawArticles` array). Don't run
+  `generate-articles.cjs` — it would overwrite `src/lib/articles.ts`.
+- `tailwind.config.ts` scans `content/articles/*.json` on purpose: a few older
+  articles were pasted in with utility classes in their HTML and need them
+  generated. Leave that glob in.
 
 ## Build & performance (added 2026-09-16 — read before touching images or routes)
-- `npm run build` = `vite build` → `vite build --ssr src/entry-server.tsx` → `scripts/prerender.mjs`.
+- `npm run build` = `scripts/image-dims.cjs` → `vite build` → `vite build --ssr src/entry-server.tsx` →
+  `scripts/prerender.mjs` → `scripts/build-admin.mjs` (the editor; skipped off Cloudflare).
   On Cloudflare builds (`CF_PAGES=1`) every route — home, categories, all articles, about/contact/
   privacy — is pre-rendered to real HTML with its own title/description/OG image, plus sitemap.xml;
   `src/main.tsx` hydrates. GitHub Pages staging still client-renders (prerender skips without CF_PAGES).
@@ -49,12 +97,14 @@ The user typically supplies raw text and image files. Follow
   `entry-server.tsx#routes()`.
 - Nothing may touch `window`/`document` during render (effects only). `DOMPurify` is browser-only, so
   ArticlePage passes content through untouched at build time and sanitizes on hydration.
-- **Images: every referenced png/jpg needs an `-800` sibling** (`sips -Z 800 file --out name-800.ext`)
-  because `srcSetFor()` in `src/lib/articles.ts` points every `<img>` at it for phones.
-  `node scripts/check-articles.cjs` fails if one is missing. Keep originals ≤ 1600px JPEG (q82);
+- **Images: every referenced png/jpg needs an `-800` sibling** (`sips -Z 800 file --out name-800.ext`
+  on a Mac; longest side 800, JPEG q72, never upscaled) because `srcSetFor()` in `src/lib/articles.ts`
+  points every `<img>` at it for phones. `node scripts/check-articles.cjs` fails if one is missing.
+  (The editor makes both sizes in the browser on upload.) Keep originals ≤ 1600px JPEG (q82);
   the 9/16 pass converted the multi-MB PNG photos to JPEG and re-pointed `articles.ts`.
-- **Every local image gets intrinsic width/height** from `src/lib/image-dims.ts` (generated: run
-  `node scripts/image-dims.cjs` after adding images). ArticlePage uses it for the hero and every inline
+- **Every local image gets intrinsic width/height** from `src/lib/image-dims.ts` (generated by
+  `node scripts/image-dims.cjs`, which now runs at the start of every build — pure JS, no `sips` —
+  so photos published from the editor are covered automatically; commit the file when it changes). ArticlePage uses it for the hero and every inline
   `<img>` in article HTML — this is what took the article page from CLS 0.54 to 0 on 9/16.
 - Routes pre-render to flat files (`dist/about.html`, `dist/article/<slug>.html`) so Cloudflare serves
   the app's slash-less URLs directly — no 308 to a trailing slash. Sitemap/canonicals are slash-less too.

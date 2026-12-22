@@ -24,6 +24,14 @@ export async function onRequest(context) {
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !env.GITHUB_TOKEN || !env.DRAFTS) {
     return deny("The editor is not configured yet (see SETUP-ADMIN.md).", 503);
   }
+  // Anything that changes data must come from the editor's own pages (blocks
+  // another site from posting on a signed-in journalist's behalf).
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    const origin = request.headers.get("Origin");
+    let sameSite = false;
+    try { sameSite = !!origin && new URL(origin).host === new URL(request.url).host; } catch { /* malformed Origin */ }
+    if (!sameSite) return deny("Bad request origin.", 403);
+  }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) return deny("Not signed in.", 401);
   try {
@@ -36,12 +44,18 @@ export async function onRequest(context) {
     if (![].concat(payload.aud).includes(env.ACCESS_AUD)) throw new Error("aud");
     if (payload.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) throw new Error("iss");
 
-    if (!jwksCache.keys || Date.now() - jwksCache.fetched > 3600_000) {
+    const loadKeys = async () => {
       const r = await fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`);
       if (!r.ok) throw new Error("certs");
       jwksCache = { keys: (await r.json()).keys || [], fetched: Date.now() };
+    };
+    if (!jwksCache.keys || Date.now() - jwksCache.fetched > 3600_000) await loadKeys();
+    let jwk = jwksCache.keys.find((k) => k.kid === header.kid);
+    // Cloudflare rotates its signing keys; look again (at most once a minute) before refusing.
+    if (!jwk && Date.now() - jwksCache.fetched > 60_000) {
+      await loadKeys();
+      jwk = jwksCache.keys.find((k) => k.kid === header.kid);
     }
-    const jwk = jwksCache.keys.find((k) => k.kid === header.kid);
     if (!jwk) throw new Error("kid");
     const key = await crypto.subtle.importKey(
       "jwk",

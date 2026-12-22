@@ -1,7 +1,7 @@
 // The front page of the editor: what's in progress, what's live, who did what.
 import { useEffect, useMemo, useState } from "react";
 import { FilePlus2, Loader2, RefreshCw, Search } from "lucide-react";
-import { api, ago, who, type Overview } from "./api";
+import { api, ago, who, withRecentDrafts, type Overview } from "./api";
 import type { Target } from "./EditorScreen";
 
 export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
@@ -12,7 +12,7 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
 
   const load = async () => {
     setLoading(true); setError("");
-    try { setData(await api.overview()); } catch (e: any) { setError(e?.message || "Couldn't load the articles."); } finally { setLoading(false); }
+    try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts) }); } catch (e: any) { setError(e?.message || "Couldn't load the articles."); } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
 

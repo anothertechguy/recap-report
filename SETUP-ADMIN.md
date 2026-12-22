@@ -1,81 +1,139 @@
-# Admin portal — one-time setup (Sean's checklist)
+# The editor (`/admin`) — one-time setup (Sean's checklist)
 
-The portal code ships with the repo, but it stays locked/inert until these
-five steps are done. Total time: ~20 minutes. Until then, the portal page
-returns "not configured" for every action (it fails closed — nothing is
-exposed).
+The editor's code ships with the site, but it stays locked until the steps
+below are done: until then every action answers "not configured" (it fails
+closed — nothing is exposed). About 20 minutes, all on free plans, and
+**nothing here uses a paid API**.
 
-## How the whole thing works (30-second refresher)
+## How it works (30-second version)
 
-Client → `therecapreport.com/admin` (Cloudflare Access: email code login)
-→ Pages Function commits her raw material to a `submission/*` branch + PR
-→ GitHub Action runs Claude (`.github/claude/process-submission.md`) to
-format the article → `verify` CI must pass → Cloudflare builds a preview →
-she clicks **Publish** (merges, deploys) or the portal's **Undo** reverts.
-`main` is branch-protected: nothing can merge with failing checks.
+```
+journalist ──▶ therecapreport.com/admin        (Cloudflare Access: email-code login)
+                  │
+                  ├─ Save draft / add photo ──▶ Cloudflare KV   (private, instant, never public)
+                  │
+                  └─ Publish / Update ───────▶ one commit to `main` on GitHub
+                                                 content/articles/<slug>.json + photos
+                                                 └▶ Cloudflare Pages rebuilds (~2 min) ──▶ live
+```
 
-## 1. Anthropic API key (powers headless Claude)
+- **Drafts are private.** They live in Cloudflare KV, not in the repo (the
+  repo is public). Only publishing — and "Send to the desk" — writes to GitHub.
+- **Editing a published article** loads it from GitHub and commits the change
+  back. "Unpublish" turns it back into a draft.
+- **Two people at once** can't overwrite each other: the second one to save
+  is told who saved first and chooses what to do.
 
-Create a key at console.anthropic.com → then, in a terminal:
+## 1. A place for drafts (Cloudflare KV)
 
-    gh secret set ANTHROPIC_API_KEY --repo anothertechguy/recap-report
+Cloudflare dashboard → **Storage & Databases → KV → Create** a namespace
+named `recap-drafts`.
 
-(paste the key when prompted — don't put it in the command line or chat).
+Then **Workers & Pages → the recap-report project → Settings → Bindings → Add
+→ KV namespace**: variable name **`DRAFTS`** (exactly), namespace
+`recap-drafts`. Add it for Production.
 
-## 2. Fine-grained GitHub PAT (lets the portal talk to the repo)
+## 2. A GitHub token (lets the editor publish)
 
-github.com → Settings → Developer settings → Fine-grained tokens → Generate:
+github.com → Settings → Developer settings → **Fine-grained tokens** → Generate:
 
 - Repository access: **Only** `anothertechguy/recap-report`
-- Permissions: **Contents: Read+write**, **Pull requests: Read+write**,
-  **Deployments: Read** (for preview URLs)
-- Expiration: 1 year (calendar a reminder)
+- Permissions: **Contents: Read and write** — nothing else
+- Expiration: 1 year (put a reminder on your calendar; when it lapses,
+  publishing fails with "Sean needs to check the setup")
 
-Keep the token for step 3.
+Keep the token for step 3. Don't paste it into chat or commit it anywhere.
 
 ## 3. Cloudflare Pages environment variables
 
-Cloudflare dashboard → Workers & Pages → the recap-report Pages project →
-Settings → Environment variables (Production):
+Workers & Pages → recap-report → Settings → **Variables and Secrets** (Production):
 
 | Variable | Value | Type |
 |---|---|---|
-| `GITHUB_TOKEN` | the PAT from step 2 | **Secret** |
-| `ACCESS_TEAM_DOMAIN` | `<your-team>.cloudflareaccess.com` (from step 4) | Plain |
-| `ACCESS_AUD` | the Access app's Audience (AUD) tag (from step 4) | Plain |
+| `GITHUB_TOKEN` | the token from step 2 | **Secret** |
+| `ACCESS_TEAM_DOMAIN` | `<your-team>.cloudflareaccess.com` (from step 4) | Text |
+| `ACCESS_AUD` | the Access app's Audience (AUD) tag (from step 4) | Text |
 
-Redeploy (Deployments → Retry latest) after saving.
+## 4. The login wall (Cloudflare Access)
 
-## 4. Cloudflare Access (the login wall)
+Cloudflare dashboard → **Zero Trust** (first time: pick a team name — that
+gives you `<team>.cloudflareaccess.com`) → Access → Applications → Add:
 
-Cloudflare dashboard → Zero Trust (one-time: pick a team name — that gives
-you `<team>.cloudflareaccess.com`) → Access → Applications → Add:
-
-- Type: Self-hosted. Two paths, same app (add both as application domains):
+- Type: **Self-hosted**. One app, two paths — add both as application domains:
   `therecapreport.com/admin` and `therecapreport.com/api`
-- Identity: One-time PIN (email code) — no passwords to manage
-- Policy: Allow → Include → Emails → the client's email + yours. Nobody else.
-- Session: 24h is fine.
-- Copy the app's **Audience (AUD) tag** (Overview tab) → step 3.
+- Identity: **One-time PIN** (a code emailed to them — no passwords to manage)
+- Policy: Allow → Include → **Emails** → every journalist's email, plus yours.
+  This list *is* the user list: add someone here to give them access, remove
+  them to take it away. (Free for up to 50 people.)
+- Session duration: 24 hours is fine, a week is friendlier.
+- Copy the app's **Audience (AUD) tag** (Overview tab) into step 3.
 
-## 5. Repo protections (already done by Claude, listed for the record)
+Then **Deployments → Retry deployment** on the latest one so the settings
+from steps 1–4 take effect.
 
-- Branch protection on `main`: the `verify` check is required to merge PRs.
-- Labels `client-submission` / `client-edit` exist (they route PRs to the
-  Claude workflow).
+## 5. Let the token push to `main`
 
-## Test before you leave town
+The editor publishes by committing straight to `main` with your token — the
+same thing you do when you push. If `main` has a branch-protection rule:
+github.com → the repo → Settings → Branches → the `main` rule → make sure
+**"Do not allow bypassing the above settings" is off** (so you, the owner,
+and therefore your token, can push). If publishing ever says "GitHub refused
+the publish", this is the first place to look.
 
-1. Open `therecapreport.com/admin` in an incognito window → you get the
-   email-code login, and a wrong email is refused.
-2. Submit a junk test article ("TEST — delete me") with one photo.
-3. Watch the Activity tab: Preparing → checks → Ready. Preview it. Publish.
-4. Confirm it's live, then press **Undo the last publish** and confirm it
-   disappears.
-5. Delete any leftover test branches on GitHub if something was abandoned.
+`verify` still runs on every push to `main` and will email you if a publish
+ever produces bad data — and a failed Cloudflare build never replaces the
+live site, it just doesn't go out.
+
+## 6. Clean up the old pipeline (optional)
+
+The previous portal used an Anthropic API key in GitHub Actions. That
+workflow is gone; if you ever added the secret, remove it:
+
+    gh secret delete ANTHROPIC_API_KEY --repo anothertechguy/recap-report
+
+## Test before you hand it over
+
+1. Open `therecapreport.com/admin` in a private window → you get the
+   email-code login; an email that isn't on the list is refused.
+2. **New article** → headline "TEST — delete me", a line of text, a category
+   → **Save draft**. Close the tab, reopen `/admin`: it's under Drafts.
+3. Open it → **Publish** (no photo). The banner should go from "rebuilding"
+   to "It's live" in about two minutes. Check the site.
+4. Open it again from Published → add a cover photo and a photo in the text
+   → **Update live article**. Check the site again.
+5. ⋯ → **Unpublish**, confirm it's gone from the site, then ⋯ → **Delete draft**.
+
+If step 3 fails with "GitHub refused the publish", revisit step 5; with "not
+configured", revisit steps 1 and 3 and redeploy.
+
+## Trying it on your own computer (no accounts needed)
+
+    npm run admin        # http://127.0.0.1:8090/admin/
+
+Runs the real editor against stand-ins on disk: "publishing" writes into
+`content/articles/` and `public/images/` in your checkout, drafts go to
+`.admin-dev/` (git-ignored), and there's no login. Good for seeing changes to
+the editor before they ship. `node scripts/test-admin-api.mjs` runs the
+server-side tests.
+
+## "Send to the desk" — formatting help without any API bill
+
+A journalist who'd rather not lay out an article can choose ⋯ → **Send to the
+desk for formatting**. That commits their text, note and photos to
+`content/requests/` (public, like everything in the repo) and shows the
+draft as "with the desk". To process them, open Claude Code on this repo and
+say **"handle the desk requests"** — the `desk-requests` skill formats each
+one, publishes it, and removes the request. That runs on your Claude
+subscription, not on API credits.
 
 ## Ongoing
 
-- Each article costs a few cents–dollars of Anthropic API usage.
-- If a submission shows "Needs Sean", the PR on GitHub has the details.
-- PAT expires yearly; Access and secrets otherwise need no maintenance.
+- Free-plan limits worth knowing (check your Cloudflare dashboard for the
+  current numbers): KV allows about 1,000 writes a day (a draft save or a
+  photo is one or two), Pages about 500 builds a month (each publish/update
+  is one), Access 50 users.
+- The GitHub token expires yearly (step 2). Nothing else needs maintenance.
+- Who did what is on the editor's front page under "Recent activity" (kept
+  180 days). Commit messages deliberately don't name the journalist.
+- Every publish is a normal commit, so anything can be undone with
+  `git revert` if it ever comes to that.
