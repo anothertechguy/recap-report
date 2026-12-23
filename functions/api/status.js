@@ -4,7 +4,7 @@
 import { handler, HttpError } from "./_lib.js";
 import { repoFor } from "./_github.js";
 
-export const onRequestGet = handler(async ({ request, env }) => {
+export const onRequestGet = handler(async ({ request, env, data }) => {
   const sha = new URL(request.url).searchParams.get("sha");
   if (!/^[0-9a-f]{40}$/.test(sha || "")) throw new HttpError(400, "Bad request.");
   let liveSha = "";
@@ -12,5 +12,5 @@ export const onRequestGet = handler(async ({ request, env }) => {
     const res = await env.ASSETS.fetch(new URL("/build.json", request.url));
     if (res.ok) liveSha = (await res.json()).commit || "";
   } catch { /* unknown */ }
-  return repoFor(env).isLive(sha, liveSha);
+  return repoFor(env, data).isLive(sha, liveSha);
 });

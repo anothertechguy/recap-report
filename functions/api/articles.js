@@ -7,7 +7,7 @@ import { overview, deleteRequest } from "./_drafts.js";
 const titleFromSlug = (slug) => slug.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 export const onRequestGet = handler(async ({ env, data }) => {
-  const repo = repoFor(env);
+  const repo = repoFor(env, data);
   const [files, waiting, { drafts, requests: markers, activity }] = await Promise.all([
     repo.readFolder("content/articles"),
     repo.readFolder("content/requests"),
@@ -32,5 +32,7 @@ export const onRequestGet = handler(async ({ env, data }) => {
     else deleteRequest(env, m.id).catch(() => {});
   }
 
-  return { me: data.user, role: data.role || "writer", published, drafts, requests, activity };
+  return { me: data.user, role: data.role || "writer",
+    // Owners are told when the GitHub token is about to lapse (it has to be renewed about once a year).
+    githubExpires: data.role === "owner" && data.github?.source === "editor" ? data.github.expires || "" : "", published, drafts, requests, activity };
 });

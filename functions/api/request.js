@@ -19,7 +19,7 @@ export const onRequestPost = handler(async ({ request, env, data }) => {
   const id = draft?.id || newId();
   const at = new Date().toISOString();
 
-  const repo = repoFor(env);
+  const repo = repoFor(env, data);
   const cache = new Map();
   let committed = [];
   await repo.transact(async (files) => {

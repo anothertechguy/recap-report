@@ -26,7 +26,7 @@ export const handler = (fn) => async (context) => {
     const out = await fn(context);
     return out instanceof Response ? out : json(out);
   } catch (e) {
-    if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
+    if (e instanceof HttpError) return json({ error: e.message, ...e.extra, ...(e.extra?.github ? { canConnect: context.data?.role === "owner" } : {}) }, e.status);
     console.error(e);
     return json({ error: "Something went wrong on our side. Your work is still in the editor — try again in a moment.", detail: String(e?.message || e).slice(0, 300) }, 502);
   }

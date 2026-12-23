@@ -19,7 +19,7 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
     setLoading(true); setError(""); setGate(null);
     try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts) }); }
     catch (e: any) {
-      if (e instanceof ApiError && (e.status === 401 || (e.status === 503 && e.data?.setup))) { setData(null); setGate(e); }
+      if (e instanceof ApiError && (e.status === 401 || (e.status === 503 && e.data?.setup) || e.data?.github === "expired")) { setData(null); setGate(e); }
       else setError(e?.message || "Couldn't load the articles.");
     } finally { setLoading(false); }
   };
@@ -29,6 +29,8 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
     const needle = q.trim().toLowerCase();
     return (data?.published || []).filter((a) => !needle || `${a.title} ${a.category} ${a.byline}`.toLowerCase().includes(needle));
   }, [data, q]);
+
+  const tokenDays = data?.githubExpires ? Math.ceil((Date.parse(data.githubExpires) - Date.now()) / 86400000) : null;
 
   if (gate) return gate.status === 401 ? <SignIn onDone={load} /> : <NotSetUp error={gate} onRetry={load} />;
 
@@ -47,6 +49,12 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
       <div className="max-w-5xl mx-auto px-4 py-8 space-y-10">
         {error && <div className="rounded-xl bg-red-50 text-red-800 p-4 text-sm" role="alert">{error} <button className="underline ml-2" onClick={load}>Try again</button></div>}
         {loading && !data && <div className="py-20 flex justify-center text-neutral-400"><Loader2 className="animate-spin" /></div>}
+        {tokenDays !== null && tokenDays <= 21 && (
+          <div className="rounded-xl bg-amber-50 text-amber-900 p-4 text-sm" role="status">
+            The site's GitHub token {tokenDays <= 0 ? "runs out today" : `runs out in ${tokenDays} day${tokenDays === 1 ? "" : "s"}`}. After that nothing can be published until it's replaced.{" "}
+            <a className="underline font-medium" href="#/team">Replace it on the Team page</a> (about a minute).
+          </div>
+        )}
 
         {data && (<>
           <section>

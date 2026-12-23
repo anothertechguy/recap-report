@@ -105,7 +105,23 @@ export default function adminDev() {
   // ADMIN_SIGNIN=1: the real sign-in, with the site's real owner key (the one whose fingerprint is in
   // functions/api/_owner.js). OWNER_KEY=<24+ chars>: the real sign-in with a throwaway key.
   const realSignIn = !!process.env.OWNER_KEY || process.env.ADMIN_SIGNIN === "1";
-  if (realSignIn) Object.assign(env, { GITHUB_TOKEN: "local" }, process.env.OWNER_KEY ? { OWNER_KEY: process.env.OWNER_KEY } : {});
+  // ADMIN_CONNECT=1 (with the real sign-in): start with no GitHub connection, to try the "paste a token"
+  // step. A stand-in plays GitHub: tokens ending "noaccess" can't see the repo, "readonly" can't write,
+  // "expired" are refused, anything else token-shaped is accepted (and "expires" in 10 days if it ends "soon").
+  const connectStep = realSignIn && process.env.ADMIN_CONNECT === "1";
+  const repo = env.__REPO;
+  if (connectStep) {
+    delete env.__REPO;
+    env.__FETCH = async (url, init = {}) => {
+      const token = String(init.headers?.Authorization || "").replace("Bearer ", "");
+      const exp = new Date(Date.now() + (token.endsWith("soon") ? 10 : 365) * 86400000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+      if (token.endsWith("expired")) return new Response("{}", { status: 401 });
+      if (token.endsWith("noaccess")) return new Response("{}", { status: 404 });
+      if (init.method === "POST") return new Response("{}", { status: token.endsWith("readonly") ? 403 : 201 });
+      return new Response("{}", { status: 200, headers: { "github-authentication-token-expiration": exp } });
+    };
+  }
+  if (realSignIn) Object.assign(env, connectStep ? {} : { GITHUB_TOKEN: "local" }, process.env.OWNER_KEY ? { OWNER_KEY: process.env.OWNER_KEY } : {});
   return {
     name: "admin-dev-api",
     apply: "serve",
@@ -136,7 +152,9 @@ export default function adminDev() {
           let out;
           if (realSignIn) {
             const gate = await import(`${pathToFileURL(path.join(ROOT, "functions/api/_middleware.js")).href}?v=${stamp}`);
-            const context = { request, env, data: {}, params: {}, next: () => fn(context) };
+            // In the connect step the stand-in repository appears once a token has been saved.
+            const envNow = connectStep && (await env.DRAFTS.get("cfg:github")) ? { ...env, __REPO: repo } : env;
+            const context = { request, env: envNow, data: {}, params: {}, next: () => fn(context) };
             out = await gate.onRequest(context);
           } else {
             out = await fn({ request, env, data: { user, userId: "local", role: "owner" }, params: {} });

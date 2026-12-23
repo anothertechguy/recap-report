@@ -19,8 +19,9 @@ export interface PublishedRow { slug: string; title: string; date: string; categ
 export interface DraftRow { id: string; title?: string; updatedAt?: string; updatedBy?: string; originSlug?: string }
 export interface RequestRow { id: string; title?: string; at?: string; by?: string }
 export interface ActivityRow { at: string; user: string; action: string; title: string }
-export interface Overview { me: string; role: "owner" | "writer"; published: PublishedRow[]; drafts: DraftRow[]; requests: RequestRow[]; activity: ActivityRow[] }
+export interface Overview { me: string; role: "owner" | "writer"; githubExpires?: string; published: PublishedRow[]; drafts: DraftRow[]; requests: RequestRow[]; activity: ActivityRow[] }
 export interface Person { id: string; name: string; role: "owner" | "writer"; createdAt: string; you: boolean }
+export interface GitHubLink { connected: boolean; source: "" | "editor" | "cloudflare"; expires: string; at: string; overridden?: boolean }
 export interface Team { me: string; role: "owner" | "writer"; people: Person[]; linkDays: number }
 
 export type Loaded =
@@ -63,6 +64,8 @@ export const api = {
   login: (body: { token: string } | { ownerKey: string; name: string }) => call<{ ok: true; me: string; role: string }>("/api/login", body),
   logout: () => call<{ ok: true }>("/api/logout", {}),
   team: () => call<Team>("/api/people"),
+  github: () => call<GitHubLink>("/api/github"),
+  connectGithub: (token: string) => call<GitHubLink>("/api/github", { token }),
   addPerson: (name: string, owner: boolean) => call<{ person: Person; token: string }>("/api/people", { action: "add", name, owner }),
   signInLink: (id?: string) => call<{ person: { id: string; name: string }; token: string }>("/api/people", { action: "link", id }),
   removePerson: (id: string) => call<{ ok: true }>("/api/people", { action: "remove", id }),

@@ -20,6 +20,12 @@ export const kv = (env) => {
 
 const DRAFT = "a:draft:", REQ = "a:req:", LOG = "a:zlog:";
 
+// The site's GitHub connection, when the owner set it from /admin instead of
+// as a Cloudflare secret: { token, at, by, expires }. Never sent to a browser.
+const GITHUB = "cfg:github";
+export const getGithubConnection = async (env) => (await kv(env).get(GITHUB, "json")) || null;
+export const putGithubConnection = (env, record) => kv(env).put(GITHUB, JSON.stringify(record));
+
 /** Drafts, desk requests and recent activity, from a single list call. */
 export async function overview(env, activityLimit = 30) {
   const page = await kv(env).list({ prefix: "a:", limit: 1000 });

@@ -1,6 +1,8 @@
 // The published site lives in the GitHub repo; this is the only code that
-// talks to it. The fine-grained token (GITHUB_TOKEN secret, scoped to this one
-// repo, Contents read/write) never leaves the server side.
+// talks to it. The fine-grained token (scoped to this one repo, Contents
+// read/write) is either a GITHUB_TOKEN secret in Cloudflare or — the usual
+// way — pasted once by the owner into /admin and kept in draft storage
+// (github.js). Either way it never leaves the server side.
 //
 // Everything the editor publishes is ONE atomic commit made with the Git Data
 // API (blobs -> tree -> commit -> fast-forward the branch). If someone else
@@ -27,6 +29,7 @@ export function githubRepo(env, fetchImpl = fetch) {
         ...init.headers,
       },
     });
+    if (res.status === 401) throw new HttpError(502, EXPIRED, { github: "expired" });
     return res;
   }
   async function ghJson(path, init) {
@@ -77,6 +80,7 @@ export function githubRepo(env, fetchImpl = fetch) {
         }
         return items;
       } catch (err) {
+        if (err instanceof HttpError) throw err; // the token is dead: the slower way round would fail too
         console.error("readFolder: GraphQL failed, listing names only:", err?.message || err);
         const { files } = await snapshot();
         return [...files].filter(([p]) => p.startsWith(dir + "/") && p.endsWith(".json")).map(([p, sha]) => ({ name: p.slice(dir.length + 1), version: sha, data: null }));
@@ -142,4 +146,33 @@ export function githubRepo(env, fetchImpl = fetch) {
 }
 
 /** The repo backend for this request (the local dev server injects a filesystem one). */
-export const repoFor = (env) => (env.__REPO && typeof env.__REPO === "object" ? env.__REPO : githubRepo(env));
+export const repoFor = (env, data) =>
+  env.__REPO && typeof env.__REPO === "object" ? env.__REPO : githubRepo({ ...env, GITHUB_TOKEN: env.GITHUB_TOKEN || data?.githubToken }, env.__FETCH || fetch);
+
+const EXPIRED = "The site's connection to GitHub has expired or been switched off, so nothing can be published right now. Your work is safe. Someone who manages the team can renew it on the Team page.";
+
+/** What a pasted token looks like (fine-grained "github_pat_…", or a classic "ghp_…"). */
+export const looksLikeToken = (t) => typeof t === "string" && /^(github_pat_[A-Za-z0-9_]{30,255}|gh[pousr]_[A-Za-z0-9]{30,255})$/.test(t);
+
+/**
+ * Check that a token can really publish to the site's repo, without changing
+ * anything on the site: read the repo, then store one small fixed blob that
+ * no commit points to (the same one every time, so it never adds up). Returns { expires } — an ISO date, or
+ * "" for a token that never expires. Throws a readable HttpError otherwise.
+ */
+export async function checkToken(token, fetchImpl = fetch) {
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "recap-report-admin", "X-GitHub-Api-Version": "2022-11-28" };
+  let seen;
+  try { seen = await fetchImpl(`${API}/repos/${REPO}`, { headers }); }
+  catch { throw new HttpError(502, "Couldn't reach GitHub to check the token. Try again in a moment."); }
+  if (seen.status === 401) throw new HttpError(400, "GitHub didn't accept that token. It may have been copied incompletely, or it has expired — make a new one and paste it again.");
+  if (!seen.ok) throw new HttpError(400, "That token can't see the recap-report repository. When making it, under “Repository access” choose “Only select repositories” and pick recap-report.");
+  const write = await fetchImpl(`${API}/repos/${REPO}/git/blobs`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ content: "recap-report editor: connection check\n", encoding: "utf-8" }) });
+  if (write.status === 403 || write.status === 404) throw new HttpError(400, "That token can read the site but can't publish to it. When making it, under Permissions → Repository permissions set “Contents” to “Read and write”.");
+  if (!write.ok) throw new HttpError(502, `GitHub couldn't check the token just now (it answered ${write.status}). Try again in a moment.`);
+  const raw = seen.headers.get("github-authentication-token-expiration") || "";
+  // GitHub writes it as "2027-12-23 05:00:00 UTC".
+  let when = raw ? new Date(raw.replace(/ UTC$/, "Z").replace(" ", "T")) : null;
+  if (when && isNaN(when)) when = new Date(raw);
+  return { expires: when && !isNaN(when) ? when.toISOString() : "" };
+}

@@ -1,12 +1,12 @@
 # The editor (`/admin`) — one-time setup (Sean's checklist)
 
 The editor's code is already live with the site, but it stays locked until
-two settings exist in Cloudflare: until then every action answers "not
-configured" (it fails closed — nothing is exposed). About 5 minutes, free
-plans only, no card needed anywhere, and **nothing here uses a paid API**.
+one thing exists in Cloudflare (a place for drafts) and the site has been
+connected to GitHub from inside the editor. Until then it fails closed —
+nothing is exposed. About 5 minutes, free plans only, no card needed
+anywhere, and **nothing here uses a paid API**.
 
-Open `therecapreport.com/admin` at any point — it lists which settings are
-still missing.
+Open `therecapreport.com/admin` at any point — it tells you what's left.
 
 ## How it works (30-second version)
 
@@ -38,26 +38,40 @@ Then **Workers & Pages → recap-report → Settings → Bindings → Add → KV
 namespace**: variable name **`DRAFTS`** (exactly), namespace `recap-drafts`.
 Production only.
 
-## 2. A GitHub token (lets the editor publish)
-
-[github.com → Settings → Developer settings → Fine-grained tokens → Generate new token](https://github.com/settings/personal-access-tokens/new):
-
-- Repository access: **Only select repositories** → `anothertechguy/recap-report`
-- Permissions → Repository → **Contents: Read and write** — nothing else
-- Expiration: 1 year (put a reminder on your calendar; when it lapses,
-  publishing fails with "Sean needs to check the setup")
-
-Don't paste the token into chat or commit it anywhere — it goes straight
-into Cloudflare in step 3.
-
-## 3. One secret in Cloudflare
-
-Workers & Pages → recap-report → Settings → **Variables and Secrets** →
-Production → **Add**, type **Secret**, name **`GITHUB_TOKEN`**, value: the
-token from step 2.
-
 Then **Deployments → latest production deployment → ⋯ → Retry deployment**
-so both settings take effect.
+so the binding takes effect. That is the only thing to do in Cloudflare.
+
+(In a Claude Code session that has the Cloudflare connector, Claude can do
+this step for you: "create the DRAFTS storage for the editor".)
+
+## 2. Sign in
+
+Open `therecapreport.com/admin` → **I run this site** → your name + the
+owner key (see below). That browser stays signed in.
+
+## 3. Connect the site to GitHub (lets the editor publish)
+
+Right after you sign in the first time, the editor shows **"One last step:
+connect the site to GitHub"** and walks you through it:
+
+1. Its link opens GitHub's "new token" page with the name and the one
+   permission (**Contents: Read and write**) already filled in.
+2. Under **Repository access** choose **Only select repositories** →
+   `recap-report`.
+3. **Generate token**, copy it, paste it into the editor, **Connect**.
+
+The editor checks the token can really publish before keeping it, and says
+exactly what to change if it can't. The token is kept in the draft storage
+(private to your Cloudflare account), is never shown again to anyone, and
+never goes near chat, email or this repo.
+
+- **It expires** (GitHub's default is about a year). The editor's front page
+  reminds you three weeks ahead; **Team → Publishing connection → Replace the
+  token** takes a minute. If it does lapse, drafts keep saving and publishing
+  starts again as soon as you replace it.
+- **Prefer a Cloudflare secret?** A Secret named `GITHUB_TOKEN` (Workers &
+  Pages → recap-report → Settings → Variables and Secrets), if present, is
+  used instead of the pasted one.
 
 ### The owner key (nothing to set up)
 
@@ -76,11 +90,10 @@ anywhere else.
   `OWNER_KEY` (24+ characters) in Cloudflare and retry the deployment — while
   it exists it is the owner key and the built-in one is ignored.
 
-## 4. Sign in and add the team
+## 4. Add the team
 
-1. Open `therecapreport.com/admin` → **I run this site** → your name + the
-   owner key. That browser stays signed in.
-2. **Team → Add someone** → type the journalist's name → you get a sign-in
+1. Open the editor's **Team** page.
+2. **Add someone** → type the journalist's name → you get a sign-in
    link. Send it to them by text or email. They open it and press **Sign in
    on this device**; there is no password and nothing for them to set up.
 3. Tick **Can also add and remove people** for anyone who should manage the
@@ -127,8 +140,9 @@ live site, it just doesn't go out.
    **Sign in on this device**. Remove them → reload the private window →
    signed out.
 
-If step 3 fails with "GitHub refused the publish", revisit step 5; with "not
-configured", `/admin` says which setting is missing.
+If step 3 fails with "GitHub refused the publish", revisit step 5 above; if
+it says the connection to GitHub has expired, replace the token on the Team
+page.
 
 ## Trying it on your own computer (no accounts needed)
 
@@ -138,7 +152,8 @@ Runs the real editor against stand-ins on disk: "publishing" writes into
 `content/articles/` and `public/images/` in your checkout, drafts go to
 `.admin-dev/` (git-ignored), and you're signed in automatically
 (`ADMIN_SIGNIN=1 npm run admin` switches the real sign-in on, with your real
-owner key). Good for seeing changes to the editor before they ship.
+owner key; add `ADMIN_CONNECT=1` to start from "not connected to GitHub yet"
+with a stand-in for GitHub's token check). Good for seeing changes to the editor before they ship.
 `node scripts/test-admin-api.mjs` runs the server-side tests.
 
 ## "Send to the desk" — formatting help without any API bill
@@ -161,7 +176,8 @@ subscription, not on API credits.
     100,000 reads a day, 1 GB.
   - Pages: 500 builds a month — every publish or update is one build.
   - Editor API calls: 100,000 a day.
-- The GitHub token expires yearly (step 2). Nothing else needs maintenance.
+- The GitHub token expires about yearly (step 3; the editor reminds you).
+  Nothing else needs maintenance.
 - Who did what is on the editor's front page under "Recent activity" (kept
   180 days). Commit messages deliberately don't name the journalist.
 - Every publish is a normal commit, so anything can be undone with

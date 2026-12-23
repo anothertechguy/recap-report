@@ -8,7 +8,7 @@ import { putDraft, deleteDraft, logActivity } from "./_drafts.js";
 export const onRequestPost = handler(async ({ request, env, data }) => {
   const { slug } = await readBody(request);
   if (!isSlug(slug)) throw new HttpError(400, "Bad request.");
-  const repo = repoFor(env);
+  const repo = repoFor(env, data);
   const file = await repo.readJson(articleFile(slug));
   if (!file) throw new HttpError(404, "That article is already unpublished.");
 

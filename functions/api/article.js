@@ -4,12 +4,12 @@ import { handler, HttpError, docFromArticle, articleFile, isSlug, isId } from ".
 import { repoFor } from "./_github.js";
 import { getDraft } from "./_drafts.js";
 
-export const onRequestGet = handler(async ({ request, env }) => {
+export const onRequestGet = handler(async ({ request, env, data }) => {
   const q = new URL(request.url).searchParams;
   const slug = q.get("slug"), id = q.get("draft");
   if (slug) {
     if (!isSlug(slug)) throw new HttpError(400, "Bad request.");
-    const file = await repoFor(env).readJson(articleFile(slug));
+    const file = await repoFor(env, data).readJson(articleFile(slug));
     if (!file) throw new HttpError(404, "That article isn't published any more — someone may have unpublished it.");
     return { kind: "published", slug, doc: docFromArticle(file.data), version: file.version, meta: { date: file.data.date || "", publishedAt: file.data.publishedAt || "", updatedAt: file.data.updatedAt || "" } };
   }

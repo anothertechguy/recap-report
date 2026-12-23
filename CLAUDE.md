@@ -51,9 +51,14 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
   separate build so it can never add weight to the public pages — don't import
   editor code from `src/`, or site components into `admin/`.
 - **API**: `functions/api/*.js` (Cloudflare Pages Functions). `_middleware.js`
-  gates every request: fails closed unless `DRAFTS` and `GITHUB_TOKEN` are set,
-  requires a same-site `Origin` on anything that changes data, and requires a
-  session cookie on everything except `/api/login`.
+  gates every request: fails closed unless `DRAFTS` is bound, requires a
+  same-site `Origin` on anything that changes data, requires a session cookie
+  on everything except `/api/login`, and — until the site is connected to
+  GitHub — lets a signed-in person reach only `/api/github`, `/api/people` and
+  `/api/logout`. **The GitHub token is pasted by the owner into `/admin`**
+  (`github.js` checks it can publish, then keeps it in KV as `cfg:github`; it
+  is never sent to a browser or logged — keep it that way). A `GITHUB_TOKEN`
+  secret in Cloudflare, if set, wins.
   `_auth.js` is the sign-in (no outside service, by Sean's choice — Cloudflare
   Access wanted a card on file): the owner signs in with the owner key, adds
   people on the Team page, each gets a one-time link; only token hashes are
@@ -74,7 +79,8 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
 - **Local**: `npm run admin` runs the real editor + API against on-disk
   stand-ins (`scripts/admin-dev-plugin.mjs`; drafts in `.admin-dev/`, "publish"
   writes into this checkout; `ADMIN_SIGNIN=1` switches the real sign-in on,
-  `OWNER_KEY=<24+ chars>` does the same with a throwaway key). `node scripts/test-admin-api.mjs` is the
+  `OWNER_KEY=<24+ chars>` does the same with a throwaway key, `ADMIN_CONNECT=1`
+  adds the "connect to GitHub" step with a stand-in for GitHub). `node scripts/test-admin-api.mjs` is the
   server-side test suite (also runs in `verify`). Change the API → run it.
 - **Article HTML the editor writes**: `<p>`, `<h2>/<h3>`, `<blockquote>`,
   lists, links, and photos as `<img class="inline-figure" loading="lazy"

@@ -2,8 +2,8 @@
 // the team see everyone; a writer sees only their own account.
 import { useEffect, useState } from "react";
 import { ArrowLeft, Link2, Loader2, LogOut, Trash2, UserPlus } from "lucide-react";
-import { api, joinUrl, type Team as TeamData } from "./api";
-import { CopyBox } from "./Gate";
+import { api, joinUrl, type GitHubLink, type Team as TeamData } from "./api";
+import { ConnectGitHub, CopyBox } from "./Gate";
 
 interface Fresh { name: string; url: string; mine: boolean }
 
@@ -14,10 +14,17 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
   const [name, setName] = useState("");
   const [manager, setManager] = useState(false);
   const [fresh, setFresh] = useState<Fresh | null>(null);
+  const [github, setGithub] = useState<GitHubLink | null>(null);
+  const [replacing, setReplacing] = useState(false);
 
   const load = async () => {
-    try { setData(await api.team()); } catch (e: any) { if (e?.status === 401) return onSignedOut(); setError(e?.message || "Couldn't load the team."); }
+    try {
+      const team = await api.team();
+      setData(team);
+      if (team.role === "owner") setGithub(await api.github().catch(() => null));
+    } catch (e: any) { if (e?.status === 401) return onSignedOut(); setError(e?.message || "Couldn't load the team."); }
   };
+  const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   useEffect(() => { load(); }, []);
 
   const run = async (what: string, fn: () => Promise<void>) => {
@@ -93,6 +100,22 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
               <label className="flex items-center gap-2 text-sm text-neutral-600"><input type="checkbox" checked={manager} onChange={(e) => setManager(e.target.checked)} /> Can also add and remove people</label>
             </form>
             <p className="text-xs text-neutral-500 mt-3">Everyone on the team can write, publish and edit any article. A sign-in link is like a key: only send it to the person it's for. If someone loses their phone or leaves, remove them here.</p>
+          </section>
+        )}
+
+        {data && owner && github && (
+          <section>
+            <h2 className="rr-h2 mb-3">Publishing connection</h2>
+            <div className="rr-card p-5 space-y-3">
+              <p className="text-sm text-neutral-700">
+                {!github.connected ? "The site isn't connected to GitHub yet, so nothing can be loaded or published."
+                  : github.source === "cloudflare" ? "Connected to GitHub with a token saved in Cloudflare's settings."
+                  : <>Connected to GitHub.{" "}{github.expires ? <>The token runs out on <b>{day(github.expires)}</b> — replace it before then (you'll get a reminder here three weeks ahead).</> : "The token has no end date."}</>}
+              </p>
+              {github.source !== "cloudflare" && (github.connected && !replacing
+                ? <button className="rr-btn-quiet" onClick={() => setReplacing(true)}>Replace the token</button>
+                : <ConnectGitHub again={github.connected} onDone={() => { setReplacing(false); load(); }} />)}
+            </div>
           </section>
         )}
 

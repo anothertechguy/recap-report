@@ -1,7 +1,7 @@
 // What someone sees before they are in: the sign-in screen, the page a
 // personal sign-in link opens, and the "not set up yet" notice.
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { Check, Copy, ExternalLink, KeyRound, Loader2, Plug } from "lucide-react";
 import { api, ApiError } from "./api";
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -96,15 +96,72 @@ export function SignIn({ onDone }: { onDone: () => void }) {
 
 const SETTING: Record<string, string> = {
   DRAFTS: "Draft storage — a KV namespace bound as DRAFTS",
-  GITHUB_TOKEN: "GitHub token — a secret named GITHUB_TOKEN",
   OWNER_KEY: "Owner key — the OWNER_KEY secret is set but shorter than 24 characters",
 };
 
-/** Shown until the three Cloudflare settings exist. Also hands the owner a strong key to use. */
+// GitHub's own "new token" page with the name, expiry and the one permission
+// already filled in; the person only picks the repository and presses Generate.
+const NEW_TOKEN_URL = "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({
+  name: "Recap Report editor",
+  description: "Lets the editor at therecapreport.com/admin publish articles.",
+  target_name: "anothertechguy",
+  expires_in: "365",
+  contents: "write",
+});
+
+/** The owner pastes a GitHub token; the server checks it can publish before keeping it. */
+export function ConnectGitHub({ onDone, again }: { onDone: () => void; again?: boolean }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError("");
+    try { await api.connectGithub(token.trim()); setToken(""); onDone(); } catch (err: any) { setError(err?.message || "Couldn't connect. Try again."); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="space-y-3">
+      <ol className="text-sm text-neutral-700 list-decimal pl-5 space-y-2">
+        <li><a className="inline-flex items-center gap-1 font-medium underline" href={NEW_TOKEN_URL} target="_blank" rel="noreferrer">Open GitHub's token page <ExternalLink size={13} /></a> (sign in to the GitHub account that owns the site). The name and permission are already filled in.</li>
+        <li>Under <b>Repository access</b> choose <b>Only select repositories</b> and pick <b>recap-report</b>.</li>
+        <li>Check that <b>Contents</b> says <b>Read and write</b>, press <b>Generate token</b>, and copy the token it shows.</li>
+        <li>Paste it here.</li>
+      </ol>
+      <label className="block"><span className="rr-label">GitHub token</span>
+        <input className="rr-input font-mono" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="github_pat_…" autoComplete="off" spellCheck={false} required /></label>
+      {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
+      <button className="rr-btn" disabled={busy || !token.trim()}>{busy ? <Loader2 size={15} className="animate-spin" /> : <Plug size={15} />} {again ? "Replace the token" : "Connect"}</button>
+      <p className="text-xs text-neutral-500">It's checked before it's saved, kept on the server, and never shown again — to anyone. It can only touch this one site's files.</p>
+    </form>
+  );
+}
+
 export function NotSetUp({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
   const missing: string[] = error.data?.missing || [];
   // Made in this browser and never sent anywhere; it only matters once it's pasted into Cloudflare.
   const [suggestion] = useState(() => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(30)))).replace(/\+/g, "-").replace(/\//g, "_"));
+  const signOut = async () => { try { await api.logout(); } catch { /* already out */ } onRetry(); };
+
+  // Signed in, but the site can't reach GitHub (never connected, or the token ran out).
+  if (missing.includes("GITHUB_TOKEN") || error.data?.github === "expired") {
+    const expired = error.data?.github === "expired";
+    return (
+      <Shell>
+        <h2 className="font-semibold text-neutral-900">{expired ? "The connection to GitHub has run out" : "One last step: connect the site to GitHub"}</h2>
+        {error.data?.canConnect ? (<>
+          <p className="text-sm text-neutral-600">{expired ? "GitHub tokens last about a year. Make a new one the same way — drafts and articles are untouched." : "The published articles live in the site's GitHub repository. This gives the editor permission to add to it. It takes about a minute and is free."}</p>
+          <ConnectGitHub onDone={onRetry} again={expired} />
+        </>) : (
+          <p className="text-sm text-neutral-600">{expired ? "Nothing can be published until it's renewed, but your drafts are safe." : "The editor can't load or publish articles until that's done."} Ask whoever runs the site — it takes them about a minute, from the Team page.</p>
+        )}
+        <div className="flex gap-2 pt-1">
+          <button type="button" className="rr-btn-quiet" onClick={onRetry}>Check again</button>
+          <button type="button" className="rr-btn-quiet" onClick={signOut}>Sign out</button>
+        </div>
+      </Shell>
+    );
+  }
+
   return (
     <Shell>
       <h2 className="font-semibold text-neutral-900">The editor isn't switched on yet</h2>

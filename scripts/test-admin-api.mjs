@@ -13,7 +13,7 @@ const api = (f) => import(pathToFileURL(path.resolve("functions/api", f)).href);
 const lib = await api("_lib.js");
 const { githubRepo, REPO } = await api("_github.js");
 const ep = {};
-for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status", "login", "logout", "people"]) ep[n] = await api(`${n}.js`);
+for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status", "login", "logout", "people", "github"]) ep[n] = await api(`${n}.js`);
 
 let failed = 0, passed = 0;
 const ok = (cond, msg) => { if (cond) passed++; else { failed++; console.error("  ✗ " + msg); } };
@@ -352,9 +352,11 @@ section("signing in (built-in, no outside service)");
 
   // locked until set up
   const anon = browser();
-  for (const missing of ["DRAFTS", "GITHUB_TOKEN"]) {
-    const r = await anon.go("articles", { e: { ...env, [missing]: undefined } });
-    ok(r.status === 503 && r.missing.join() === missing, `not set up (${missing} missing) -> locked, and it says which setting is missing`);
+  {
+    const r = await anon.go("articles", { e: { ...env, DRAFTS: undefined } });
+    ok(r.status === 503 && r.missing.join() === "DRAFTS", "not set up (draft storage missing) -> locked, and it says which setting is missing");
+    const l = await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "Sean" }, e: { ...env, DRAFTS: undefined } });
+    eq(l.status, 503, "…and nobody can sign in either");
   }
   eq((await anon.go("login", { body: { ownerKey: "short" }, e: { ...env, OWNER_KEY: "short" } })).status, 503, "an owner key that is too short to be safe counts as not set up");
   {
@@ -468,6 +470,128 @@ section("signing in (built-in, no outside service)");
   const w = await owner.go("people", { body: { action: "add", name: "Staff Writer" } });
   eq((await anon.go("login", { body: { ownerKey: OWNER_KEY, name: "staff writer" } })).status, 409, "…but won't quietly turn a writer into a manager");
   kv.get = realGet;
+}
+
+section("connecting the site to GitHub from the editor (no Cloudflare secret)");
+{
+  const { onRequest } = await api("_middleware.js");
+  const SITE = "https://therecapreport.com";
+  const OWNER_KEY = "k".repeat(10) + "-owner-key-for-tests-0123456789";
+  const pat = (tail) => "github_pat_" + "A".repeat(40) + tail;
+  const GOOD = pat("good"), GOOD2 = pat("second"), READONLY = pat("readonly"), NOREPO = pat("norepo"), CF = pat("cloudflare");
+  const tokens = { [GOOD]: { repo: true, write: true, exp: "2027-12-23 05:00:00 UTC" }, [GOOD2]: { repo: true, write: true }, [READONLY]: { repo: true }, [NOREPO]: {}, [CF]: { repo: true, write: true } };
+  const gh = fakeGitHub(seed), kv = fakeKV(), used = [];
+  let offline = false;
+  // GitHub, as far as tokens go: who is this, can they see the repo, can they write.
+  const __FETCH = async (url, init = {}) => {
+    if (offline) throw new TypeError("fetch failed");
+    const t = String(init.headers?.Authorization || "").replace("Bearer ", "");
+    used.push(t);
+    const k = tokens[t];
+    if (!k || k.revoked) return new Response('{"message":"Bad credentials"}', { status: 401 });
+    if (!k.repo) return new Response("{}", { status: 404 });
+    if (init.method && init.method !== "GET" && !k.write) return new Response("{}", { status: k.hiccup ? 500 : 403 });
+    if (/\/repos\/[^/]+\/[^/]+$/.test(String(url))) return new Response("{}", { status: 200, headers: k.exp ? { "github-authentication-token-expiration": k.exp } : {} });
+    return gh.fetchImpl(url, init);
+  };
+  const env = { DRAFTS: kv, OWNER_KEY, ASSETS: { fetch: async () => new Response("{}") }, __FETCH };
+  const everything = [];
+  const browser = () => {
+    let cookie = "";
+    return async (name, { body, query = "", e = env } = {}) => {
+      const headers = cookie ? { Cookie: cookie } : {};
+      if (body) headers.Origin = SITE;
+      const request = new Request(`${SITE}/api/${name}${query}`, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
+      const context = { request, env: e, data: {}, next: async () => (body ? ep[name].onRequestPost : ep[name].onRequestGet)(context) };
+      const res = await onRequest(context);
+      const set = res.headers.get("Set-Cookie");
+      if (set) cookie = set.startsWith("__Host-rr_session=;") ? "" : set.split(";")[0];
+      const text = await res.text();
+      everything.push(text + (set || ""));
+      let data = {}; try { data = JSON.parse(text); } catch { /* no body */ }
+      return { status: res.status, ...data };
+    };
+  };
+  const stored = () => kv.m.get("cfg:github");
+
+  // before anything is connected
+  const anon = browser();
+  const a0 = await anon("articles");
+  ok(a0.status === 401 && !a0.setup, "not connected yet: a stranger still just sees “not signed in”");
+  const owner = browser();
+  eq((await owner("login", { body: { ownerKey: OWNER_KEY, name: "Sean" } })).role, "owner", "the owner can sign in before GitHub is connected");
+  const o0 = await owner("articles");
+  ok(o0.status === 503 && o0.setup && o0.missing.join() === "GITHUB_TOKEN" && o0.canConnect === true, "the owner is told the one thing left to do, and that they can do it");
+  eq((await owner("github")).connected, false, "the connection shows as not made");
+  const w = await owner("people", { body: { action: "add", name: "Jordan Ellis" } });
+  ok(!!w.token, "the team can be set up in the meantime");
+  const writer = browser();
+  await writer("login", { body: { token: w.token } });
+  const w0 = await writer("articles");
+  ok(w0.status === 503 && w0.canConnect === false, "a writer is told to ask the owner");
+  eq((await writer("github")).status, 403, "a writer can't see the connection");
+  eq((await writer("github", { body: { token: GOOD } })).status, 403, "…or set it");
+  ok(!stored(), "…and nothing was stored");
+  for (const [name, body] of [["save", { doc: doc() }], ["publish", { doc: doc() }], ["upload", { name: "a.jpg", full: "x", small: "x" }]]) {
+    eq((await owner(name, { body })).status, 503, `${name} waits until GitHub is connected`);
+  }
+  eq(used.length, 0, "GitHub hasn't been contacted at all so far");
+
+  // tokens that must be refused, each with a reason a person can act on
+  const junk = await owner("github", { body: { token: "my password 123" } });
+  ok(junk.status === 400 && /github_pat_/.test(junk.error) && used.length === 0, "something that isn't a token is refused without bothering GitHub");
+  const bad = await owner("github", { body: { token: pat("typo") } });
+  ok(bad.status === 400 && /didn't accept/.test(bad.error), "a token GitHub doesn't know -> says it may be incomplete or expired");
+  const norepo = await owner("github", { body: { token: NOREPO } });
+  ok(norepo.status === 400 && /Only select repositories/.test(norepo.error), "a token for the wrong repository -> says which choice to make");
+  const ro = await owner("github", { body: { token: READONLY } });
+  ok(ro.status === 400 && /Read and write/.test(ro.error), "a read-only token -> says which permission to change");
+  offline = true;
+  eq((await owner("github", { body: { token: GOOD } })).status, 502, "GitHub unreachable -> try again later");
+  offline = false;
+  tokens[GOOD].write = false; tokens[GOOD].hiccup = true;
+  const hic = await owner("github", { body: { token: GOOD } });
+  ok(hic.status === 502 && /Try again/.test(hic.error), "GitHub having a bad moment isn't blamed on the token");
+  tokens[GOOD].write = true; delete tokens[GOOD].hiccup;
+  ok(!stored(), "none of those was stored");
+
+  // the real one
+  const before = gh.head();
+  const done = await owner("github", { body: { token: `  ${GOOD}\n` } });
+  ok(done.connected === true && done.source === "editor" && done.expires === "2027-12-23T05:00:00.000Z", "a token that can publish is accepted (pasted with stray spaces), and its end date is read");
+  eq(gh.head(), before, "checking a token changes nothing on the site");
+  eq(JSON.parse(stored().value).token, GOOD, "it is kept in draft storage");
+  const o1 = await owner("articles");
+  ok(o1.status === 200 && o1.published.length > 0 && o1.githubExpires === "2027-12-23T05:00:00.000Z", "the dashboard loads, and the owner is told when the token runs out");
+  const w1 = await writer("articles");
+  ok(w1.status === 200 && !w1.githubExpires, "writers get the dashboard too (without the token's details)");
+  used.length = 0;
+  const pub = await writer("publish", { body: { doc: { ...doc(), title: "Published with the pasted token" } } });
+  ok(!!pub.slug && gh.files().has(`content/articles/${pub.slug}.json`) && used.length > 0 && used.every((t) => t === GOOD), "publishing goes to GitHub with that token");
+  eq((await owner("github")).expires, "2027-12-23T05:00:00.000Z", "the Team page shows the connection");
+  ok((await owner("articles")).activity.some((a) => a.user === "Sean" && a.action === "connected the site to GitHub"), "connecting is in the activity log");
+
+  // when it runs out
+  tokens[GOOD].revoked = true;
+  const dead = await owner("articles");
+  ok(dead.status === 502 && dead.github === "expired" && dead.canConnect === true && /expired/.test(dead.error), "token expired or revoked -> the owner is told, and can fix it");
+  const deadW = await writer("publish", { body: { doc: { ...doc(), title: "While it was down" } } });
+  ok(deadW.status === 502 && deadW.github === "expired" && deadW.canConnect === false && /safe/.test(deadW.error), "…a writer's publish fails with a plain explanation");
+  eq((await writer("save", { body: { doc: { ...doc(), title: "While it was down" } } })).version, 1, "…but drafts still save");
+  eq((await owner("github", { body: { token: GOOD } })).status, 400, "the dead token can't be saved again");
+  const again = await owner("github", { body: { token: GOOD2 } });
+  ok(again.connected && again.expires === "", "a replacement token is accepted (this one never expires)");
+  eq((await owner("articles")).status, 200, "…and everything works again");
+
+  // a secret in Cloudflare still wins
+  used.length = 0;
+  const cf = { ...env, GITHUB_TOKEN: CF };
+  eq((await owner("github", { e: cf })).source, "cloudflare", "a GITHUB_TOKEN secret in Cloudflare, if set, is used instead");
+  await owner("articles", { e: cf });
+  ok(used.length > 0 && used.every((t) => t === CF), "…for every call");
+
+  ok(!everything.some((t) => [GOOD, GOOD2, CF, READONLY, NOREPO].some((k) => t.includes(k))), `no response ever contains a token (${everything.length} responses checked)`);
+  ok(![...kv.m].some(([k, v]) => k !== "cfg:github" && [GOOD, GOOD2].some((t) => JSON.stringify(v).includes(t))), "the token is in exactly one place in storage");
 }
 
 console.log(failed ? `\n${failed} failed, ${passed} passed` : `\nall ${passed} checks passed`);

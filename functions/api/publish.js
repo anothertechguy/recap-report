@@ -10,7 +10,7 @@ import { planImages, forgetImages } from "./_images.js";
 
 export const onRequestPost = handler(async ({ request, env, data }) => {
   const body = await readBody(request);
-  const repo = repoFor(env);
+  const repo = repoFor(env, data);
   const rawContent = String(body.doc?.content ?? "");
   const doc = cleanDoc(body.doc);
   const problems = publishProblems(doc);
