@@ -51,12 +51,18 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
   separate build so it can never add weight to the public pages — don't import
   editor code from `src/`, or site components into `admin/`.
 - **API**: `functions/api/*.js` (Cloudflare Pages Functions). `_middleware.js`
-  gates every request: fails closed unless `DRAFTS`, `GITHUB_TOKEN` and
-  `OWNER_KEY` are set, requires a same-site `Origin` on anything that changes
-  data, and requires a session cookie on everything except `/api/login`.
+  gates every request: fails closed unless `DRAFTS` and `GITHUB_TOKEN` are set,
+  requires a same-site `Origin` on anything that changes data, and requires a
+  session cookie on everything except `/api/login`.
   `_auth.js` is the sign-in (no outside service, by Sean's choice — Cloudflare
-  Access wanted a card on file): owner signs in with `OWNER_KEY`, adds people
-  on the Team page, each gets a one-time link; only token hashes are stored.
+  Access wanted a card on file): the owner signs in with the owner key, adds
+  people on the Team page, each gets a one-time link; only token hashes are
+  stored. **The owner key is not a setting**: `_owner.js` holds only its
+  SHA-256 (safe in a public repo because the key is 256 random bits — never
+  replace it with a hand-picked one). `node scripts/new-owner-key.mjs` makes a
+  new key, prints it once and rewrites `_owner.js`; give the key to Sean and
+  never write it to a file in the repo, a commit message or a memory. An
+  `OWNER_KEY` secret in Cloudflare, if set, overrides it.
   `_lib.js` is pure logic (sanitizer, slugs, article JSON); `_github.js` is the
   only code that talks to GitHub; `_drafts.js`/`_auth.js` the only code that
   talks to KV.
@@ -67,14 +73,26 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
   Commit messages from the editor carry the headline only.
 - **Local**: `npm run admin` runs the real editor + API against on-disk
   stand-ins (`scripts/admin-dev-plugin.mjs`; drafts in `.admin-dev/`, "publish"
-  writes into this checkout; set `OWNER_KEY=<24+ chars>` to exercise the real
-  sign-in). `node scripts/test-admin-api.mjs` is the
+  writes into this checkout; `ADMIN_SIGNIN=1` switches the real sign-in on,
+  `OWNER_KEY=<24+ chars>` does the same with a throwaway key). `node scripts/test-admin-api.mjs` is the
   server-side test suite (also runs in `verify`). Change the API → run it.
 - **Article HTML the editor writes**: `<p>`, `<h2>/<h3>`, `<blockquote>`,
   lists, links, and photos as `<img class="inline-figure" loading="lazy"
   decoding="async" …>`, wrapped in `<figure class="rr-photo">…<figcaption>`
   when captioned. The server rebuilds all HTML from an allowlist
   (`sanitizeHtml`) because article bodies are pre-rendered untouched.
+- **Pasting and photos** (`admin/src/paste.ts`, `insertPhoto` in
+  `RichText.tsx`) — both came out of a full simulated run on 2026-12-23 and
+  must not regress: Word's fake bullets become real lists, Heading 1 becomes
+  `<h2>`, a pasted title line goes to the empty Headline box, blank paragraphs
+  are dropped (the server strips them too), foreign `<img>`s are removed. A
+  new photo always lands as its own block *after* a selected photo (never
+  replacing it), and typing/pasting with a photo selected goes into a new
+  paragraph below it.
+- `admin/src/main.tsx` keeps the route in state (`Route`): when a saved or
+  published article gets its permanent address the editor calls `onMoved`
+  (never `history.replaceState` directly), otherwise the next visit to
+  `#/new` would silently keep the old article open.
 - An article with no cover uses `…/uploads/site/cover-placeholder.jpg`; the
   editor shows that as "no cover yet". Don't delete `public/images/site/`.
 - No paid API is used anywhere. Don't add one (Sean's rule).
@@ -117,7 +135,8 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
 - Page-load `motion` wrappers above the fold use `initial={false}` (hero, carousel, article): a hidden
   `initial` state is baked into the pre-rendered HTML and delays LCP / shifts layout until hydration.
   Below-the-fold `whileInView` animations are fine. Third-party TradingView ticker injects after `load` + idle.
-- Fonts are async (`media="print" onload`), hero/article images carry `fetchPriority="high"`, cards lazy.
+- Fonts are async (`media="print" onload="this.media='all'"` — plain quotes; a backslash-escaped
+  version sat in `index.html` until 2026-12-23 and silently stopped both fonts from ever loading), hero/article images carry `fetchPriority="high"`, cards lazy.
 - Accessibility rules that were fixed 9/16 and must not regress: icon buttons need `aria-label`,
   footer/newsletter fine print no lighter than `text-white/60`, category chips use the darker red
   `bg-[hsl(0_78%_38%)]`, `<main>` wraps page content, article bodies never start at `<h3>` without an
