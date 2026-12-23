@@ -5,6 +5,9 @@ import { api, ago, who, withRecentDrafts, ApiError, type Overview } from "./api"
 import { SignIn, NotSetUp } from "./Gate";
 import type { Target } from "./EditorScreen";
 
+/** "December 22, 2026" -> "Dec 22, 2026" (the list is tight on phones). */
+const shortDate = (d: string) => d.replace(/^([A-Z][a-z]{2})[a-z]+ /, "$1 ");
+
 export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
@@ -32,8 +35,8 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
   return (
     <div className="min-h-screen bg-neutral-50">
       <header className="bg-white border-b border-neutral-200">
-        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center gap-4">
-          <h1 className="font-headline text-xl font-bold">The Recap Report <span className="text-neutral-400 font-body font-medium text-base">· Editor</span></h1>
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center gap-2 sm:gap-4">
+          <h1 className="font-headline text-lg sm:text-xl font-bold min-w-0 truncate">The Recap Report <span className="text-neutral-400 font-body font-medium text-base hidden sm:inline">· Editor</span></h1>
           <span className="flex-1" />
           {data && <span className="text-sm text-neutral-500 hidden md:inline">Signed in as {data.me}</span>}
           {data && <button className="rr-btn-quiet" onClick={() => { location.hash = "#/team"; }}><Users size={16} /> <span className="hidden sm:inline">{data.role === "owner" ? "Team" : "Account"}</span></button>}
@@ -60,10 +63,10 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
                 {data.drafts.map((d) => (
                   <li key={d.id}>
                     <button className="rr-row" onClick={() => onOpen({ kind: "draft", id: d.id })}>
-                      <span className="font-medium text-neutral-900 truncate">{d.title || "Untitled draft"}</span>
+                      <span className="font-medium text-neutral-900 line-clamp-2 sm:line-clamp-none sm:truncate">{d.title || "Untitled draft"}</span>
                       {d.originSlug && <span className="rr-chip">was published</span>}
                       <span className="flex-1" />
-                      <span className="text-sm text-neutral-500 whitespace-nowrap">{who(d.updatedBy)} · {ago(d.updatedAt)}</span>
+                      <span className="text-xs sm:text-sm text-neutral-500 whitespace-nowrap">{who(d.updatedBy)} · {ago(d.updatedAt)}</span>
                     </button>
                   </li>
                 ))}
@@ -80,23 +83,23 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
           </section>
 
           <section>
-            <div className="flex items-center gap-3 mb-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-3">
               <h2 className="rr-h2">Published</h2>
-              <span className="text-sm text-neutral-500">{data.published.length} live on the site</span>
+              <span className="text-sm text-neutral-500 whitespace-nowrap">{data.published.length} live on the site</span>
               <span className="flex-1" />
-              <label className="relative">
+              <label className="relative basis-full sm:basis-auto">
                 <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-                <input className="rr-input !pl-9 !w-56" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search published articles" />
+                <input className="rr-input !pl-9 sm:!w-56" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search published articles" />
               </label>
             </div>
             <ul className="rr-card divide-y divide-neutral-100">
               {published.map((a) => (
                 <li key={a.slug}>
                   <button className="rr-row" onClick={() => onOpen({ kind: "published", slug: a.slug })}>
-                    <span className="font-medium text-neutral-900 truncate">{a.title}</span>
+                    <span className="font-medium text-neutral-900 line-clamp-2 sm:line-clamp-none sm:truncate">{a.title}</span>
                     <span className="flex-1" />
                     {a.category && <span className="rr-chip hidden sm:inline">{a.category}</span>}
-                    <span className="text-sm text-neutral-500 whitespace-nowrap w-36 text-right">{a.date || "—"}</span>
+                    <span className="text-xs sm:text-sm text-neutral-500 whitespace-nowrap sm:w-36 text-right">{shortDate(a.date) || "—"}</span>
                   </button>
                 </li>
               ))}

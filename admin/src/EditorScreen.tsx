@@ -59,7 +59,7 @@ function CoverPhoto({ url, onChange, onError }: { url: string; onChange: (url: s
   );
 }
 
-export default function EditorScreen({ target, onExit, onOpen }: { target: Target; onExit: () => void; onOpen: (t: Target) => void }) {
+export default function EditorScreen({ target, onExit, onOpen, onMoved }: { target: Target; onExit: () => void; onOpen: (t: Target) => void; onMoved: (t: Target) => void }) {
   const [mode, setMode] = useState<Mode | null>(null);
   const [doc, setDoc] = useState<Doc>(emptyDoc);
   const [saved, setSaved] = useState<Doc>(emptyDoc); // what the server last accepted
@@ -75,6 +75,8 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
   const [restore, setRestore] = useState<{ doc: Doc; at: number } | null>(null);
   const [deskNote, setDeskNote] = useState("");
 
+  const handlers = useRef({ onMoved });
+  handlers.current = { onMoved };
   const dirty = !sameDoc(doc, saved);
   const state = useRef({ doc, mode, dirty, busy });
   state.current = { doc, mode, dirty, busy };
@@ -117,9 +119,18 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
     return () => clearTimeout(t);
   }, [doc, mode, dirty]);
   useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => { if (state.current.dirty) { e.preventDefault(); e.returnValue = ""; } };
+    // The copy above is written a moment after typing stops; write it at once when the page is
+    // left (browser Back, tab closed, phone switching apps), so even the last second of typing is kept.
+    const keep = () => {
+      const { doc: d, mode: m, dirty: unsaved } = state.current;
+      if (m && unsaved) try { localStorage.setItem(backupKey(m), JSON.stringify({ doc: d, at: Date.now() })); } catch { /* storage full */ }
+    };
+    const warn = (e: BeforeUnloadEvent) => { if (state.current.dirty) { keep(); e.preventDefault(); e.returnValue = ""; } };
+    const hidden = () => { if (document.visibilityState === "hidden") keep(); };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    window.addEventListener("pagehide", keep);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { keep(); window.removeEventListener("beforeunload", warn); window.removeEventListener("pagehide", keep); document.removeEventListener("visibilitychange", hidden); };
   }, []);
   const clearBackup = (m: Mode | Target) => { try { localStorage.removeItem(backupKey(m)); } catch { /* fine */ } };
 
@@ -137,8 +148,9 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
       clearBackup(m);
       const next: Mode = { kind: "draft", id: r.id, version: r.version };
       setMode(next); setSaved(d); setSavedAt(r.updatedAt);
+      state.current = { ...state.current, mode: next, dirty: !sameDoc(state.current.doc, d) }; // true at once, not a render later
       noteDraftSaved({ id: r.id, title: d.title, updatedAt: r.updatedAt, updatedBy: "you" });
-      if (!existing) { history.replaceState(null, "", `#/draft/${r.id}`); }
+      if (!existing) handlers.current.onMoved({ kind: "draft", id: r.id });
       if (!opts.quiet) setNote("Draft saved. Only the team can see it.");
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409) setDialog({ type: "conflict", message: e.message, retry: () => saveDraft({ force: true }) });
@@ -175,10 +187,12 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
       clearBackup(m);
       if (m.kind === "draft") noteDraftRemoved(m.id);
       if (d.byline.trim()) localStorage.setItem(BYLINE_KEY, d.byline.trim());
-      setMode({ kind: "published", slug: r.slug, version: r.version });
+      const next: Mode = { kind: "published", slug: r.slug, version: r.version };
+      setMode(next);
       setSaved(d); setSavedAt(new Date().toISOString());
+      state.current = { ...state.current, mode: next, dirty: !sameDoc(state.current.doc, d) };
       setLive({ sha: r.sha, slug: r.slug, state: "building" });
-      history.replaceState(null, "", `#/article/${r.slug}`);
+      onMoved({ kind: "published", slug: r.slug });
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409 && e.data?.conflict) setDialog({ type: "conflict", message: e.message, retry: () => publish(true) });
       else fail(e);
@@ -236,20 +250,20 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
 
   return (
     <div className="min-h-screen bg-white">
-      <header className="sticky top-0 z-30 h-[57px] bg-white border-b border-neutral-200 flex items-center gap-3 px-4">
-        <button type="button" onClick={leave} className="rr-btn-quiet"><ArrowLeft size={16} /> All articles</button>
-        <span className={`text-sm flex items-center gap-1.5 ${isLive && !dirty ? "text-emerald-700" : "text-neutral-500"}`} data-testid="status">
-          {isLive && !dirty && <span className="w-2 h-2 rounded-full bg-emerald-500" />}{statusText}
+      <header className="sticky top-0 z-30 h-[57px] bg-white border-b border-neutral-200 flex items-center gap-1.5 sm:gap-3 px-2 sm:px-4">
+        <button type="button" onClick={leave} className="rr-btn-quiet" aria-label="All articles"><ArrowLeft size={16} /> <span className="hidden sm:inline">All articles</span></button>
+        <span className={`min-w-0 text-xs sm:text-sm leading-tight flex items-center gap-1.5 ${isLive && !dirty ? "text-emerald-700" : "text-neutral-500"}`} data-testid="status">
+          {isLive && !dirty && <span className="shrink-0 w-2 h-2 rounded-full bg-emerald-500" />}{statusText}
         </span>
         <span className="flex-1" />
-        {!isLive && <button type="button" className="rr-btn-quiet" disabled={!!busy || !dirty} onClick={() => saveDraft()}>Save draft</button>}
+        {!isLive && <button type="button" className="rr-btn-quiet" disabled={!!busy || !dirty} onClick={() => saveDraft()} aria-label="Save draft">Save<span className="hidden sm:inline"> draft</span></button>}
         <button type="button" className="rr-btn" disabled={!!busy || problems.length > 0 || (isLive && !dirty)} title={problems.join(" · ")} onClick={() => publish()} data-testid="publish">
-          {busy === "publishing" ? <Loader2 size={16} className="animate-spin" /> : <CloudUpload size={16} />}{isLive ? "Update live article" : "Publish"}
+          {busy === "publishing" ? <Loader2 size={16} className="animate-spin" /> : <CloudUpload size={16} />}{isLive ? <>Update<span className="hidden sm:inline"> live article</span></> : "Publish"}
         </button>
         <div className="relative">
           <button type="button" className="rr-btn-quiet !px-2" aria-label="More actions" onClick={() => setMenu((v) => !v)}><MoreHorizontal size={18} /></button>
           {menu && (
-            <div className="absolute right-0 top-11 w-72 bg-white border border-neutral-200 rounded-xl shadow-lg p-1.5 text-sm" onClick={() => setMenu(false)}>
+            <div className="absolute right-0 top-11 w-72 max-w-[calc(100vw-1rem)] bg-white border border-neutral-200 rounded-xl shadow-lg p-1.5 text-sm" onClick={() => setMenu(false)}>
               {isLive && <a className="rr-menu" href={`/article/${mode.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={15} /> View on the site</a>}
               {!isLive && <button className="rr-menu" disabled={!doc.title.trim() || !plain(doc.content)} onClick={() => setDialog({ type: "desk" })}><Send size={15} /> Send to the desk for formatting</button>}
               {isLive && <button className="rr-menu" onClick={() => setDialog({ type: "confirm", title: "Take this article off the site?", body: "It becomes a draft again — nothing is deleted, and publishing it later puts it back at the same address.", action: "Unpublish", danger: true, run: unpublish })}><X size={15} /> Unpublish (back to draft)</button>}
@@ -288,7 +302,7 @@ export default function EditorScreen({ target, onExit, onOpen }: { target: Targe
             ref={(el) => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
             className="w-full resize-none font-headline text-3xl md:text-5xl font-bold leading-[1.1] text-neutral-950 placeholder:text-neutral-300 focus:outline-none mb-4"
           />
-          <RichText docKey={docKey} html={doc.content} onChange={(content) => set({ content })} onMakeCover={(image) => set({ image })} onError={setError} />
+          <RichText title={doc.title} onTitle={(title) => set({ title })} docKey={docKey} html={doc.content} onChange={(content) => set({ content })} onMakeCover={(image) => set({ image })} onError={setError} />
         </main>
 
         <aside className="space-y-7 lg:sticky lg:top-[80px] lg:self-start">

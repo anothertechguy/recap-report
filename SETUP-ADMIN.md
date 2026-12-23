@@ -1,12 +1,12 @@
 # The editor (`/admin`) — one-time setup (Sean's checklist)
 
 The editor's code is already live with the site, but it stays locked until
-three settings exist in Cloudflare: until then every action answers "not
-configured" (it fails closed — nothing is exposed). About 10 minutes, free
+two settings exist in Cloudflare: until then every action answers "not
+configured" (it fails closed — nothing is exposed). About 5 minutes, free
 plans only, no card needed anywhere, and **nothing here uses a paid API**.
 
-Open `therecapreport.com/admin` at any point — it lists which of the three
-settings are still missing.
+Open `therecapreport.com/admin` at any point — it lists which settings are
+still missing.
 
 ## How it works (30-second version)
 
@@ -31,8 +31,8 @@ journalist ──▶ therecapreport.com/admin        (signed in with a personal 
 
 ## 1. A place for drafts (Cloudflare KV)
 
-Cloudflare dashboard → **Storage & Databases → KV → Create** a namespace
-named `recap-drafts`.
+[Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers/kv/namespaces)
+→ **Storage & Databases → KV → Create** a namespace named `recap-drafts`.
 
 Then **Workers & Pages → recap-report → Settings → Bindings → Add → KV
 namespace**: variable name **`DRAFTS`** (exactly), namespace `recap-drafts`.
@@ -40,36 +40,49 @@ Production only.
 
 ## 2. A GitHub token (lets the editor publish)
 
-github.com → Settings → Developer settings → **Fine-grained tokens** → Generate:
+[github.com → Settings → Developer settings → Fine-grained tokens → Generate new token](https://github.com/settings/personal-access-tokens/new):
 
-- Repository access: **Only** `anothertechguy/recap-report`
-- Permissions: **Contents: Read and write** — nothing else
+- Repository access: **Only select repositories** → `anothertechguy/recap-report`
+- Permissions → Repository → **Contents: Read and write** — nothing else
 - Expiration: 1 year (put a reminder on your calendar; when it lapses,
   publishing fails with "Sean needs to check the setup")
 
 Don't paste the token into chat or commit it anywhere — it goes straight
 into Cloudflare in step 3.
 
-## 3. Two secrets in Cloudflare
+## 3. One secret in Cloudflare
 
 Workers & Pages → recap-report → Settings → **Variables and Secrets** →
-Production → add both as type **Secret**:
-
-| Name | Value |
-|---|---|
-| `GITHUB_TOKEN` | the token from step 2 |
-| `OWNER_KEY` | a long random key, 24+ characters — `/admin` offers a freshly made one with a Copy button. **Save it in your password manager too**: it is how you sign in the first time, and your way back in if you ever lose access. |
+Production → **Add**, type **Secret**, name **`GITHUB_TOKEN`**, value: the
+token from step 2.
 
 Then **Deployments → latest production deployment → ⋯ → Retry deployment**
-so the three settings take effect.
+so both settings take effect.
+
+### The owner key (nothing to set up)
+
+The owner key is how you sign in the first time, and your way back in if you
+ever lose access. It is **not** a Cloudflare setting: it was generated once
+(256 random bits) and only its fingerprint is in the code
+(`functions/api/_owner.js`), so there is nothing to enter anywhere. Keep the
+key itself in your password manager — it is not written down in this repo or
+anywhere else.
+
+- **Replace it** (lost, leaked, or just because): `node scripts/new-owner-key.mjs`
+  prints a new key once and updates the fingerprint; commit and push that
+  file. When the deploy finishes the new key works and the old one doesn't.
+  Or ask Claude Code: "make a new owner key".
+- **Need it changed this minute, without a deploy?** Add a Secret named
+  `OWNER_KEY` (24+ characters) in Cloudflare and retry the deployment — while
+  it exists it is the owner key and the built-in one is ignored.
 
 ## 4. Sign in and add the team
 
 1. Open `therecapreport.com/admin` → **I run this site** → your name + the
    owner key. That browser stays signed in.
 2. **Team → Add someone** → type the journalist's name → you get a sign-in
-   link. Send it to them by text or email. Opening it signs them in; there is
-   no password and nothing for them to set up.
+   link. Send it to them by text or email. They open it and press **Sign in
+   on this device**; there is no password and nothing for them to set up.
 3. Tick **Can also add and remove people** for anyone who should manage the
    team too (the client, for instance).
 
@@ -83,7 +96,7 @@ Good to know:
 - **Remove** signs someone out on every device immediately (within a
   minute) and kills any unused link. Their drafts and articles stay.
 - Lost every signed-in browser? Sign in with the owner key again. Owner key
-  leaked? Replace `OWNER_KEY` in Cloudflare and redeploy, then look over
+  leaked or lost? Make a new one (see "The owner key" above), then look over
   the Team page and remove anyone you don't recognize. Sessions that already
   exist keep working, so nobody on the team is locked out.
 
@@ -110,8 +123,9 @@ live site, it just doesn't go out.
 4. Open it again from Published → add a cover photo and a photo in the text
    → **Update live article**. Check the site again.
 5. ⋯ → **Unpublish**, confirm it's gone from the site, then ⋯ → **Delete draft**.
-6. Team → add "Test Person" → open their link in the private window → it
-   signs in. Remove them → reload the private window → signed out.
+6. Team → add "Test Person" → open their link in the private window → press
+   **Sign in on this device**. Remove them → reload the private window →
+   signed out.
 
 If step 3 fails with "GitHub refused the publish", revisit step 5; with "not
 configured", `/admin` says which setting is missing.
@@ -122,9 +136,10 @@ configured", `/admin` says which setting is missing.
 
 Runs the real editor against stand-ins on disk: "publishing" writes into
 `content/articles/` and `public/images/` in your checkout, drafts go to
-`.admin-dev/` (git-ignored), and you're signed in automatically. Good for
-seeing changes to the editor before they ship. `node scripts/test-admin-api.mjs`
-runs the server-side tests.
+`.admin-dev/` (git-ignored), and you're signed in automatically
+(`ADMIN_SIGNIN=1 npm run admin` switches the real sign-in on, with your real
+owner key). Good for seeing changes to the editor before they ship.
+`node scripts/test-admin-api.mjs` runs the server-side tests.
 
 ## "Send to the desk" — formatting help without any API bill
 

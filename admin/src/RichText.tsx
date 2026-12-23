@@ -2,14 +2,17 @@
 // writing area uses the same .article-body styles as the live article page.
 import { useEffect, useRef, useState } from "react";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
-import { Node as TipTapNode } from "@tiptap/core";
+import { Extension, Node as TipTapNode } from "@tiptap/core";
 import { DOMSerializer } from "@tiptap/pm/model";
+import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import Underline from "@tiptap/extension-underline";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Bold, Italic, Underline as UnderlineIcon, Heading2, Heading3, Quote, List, ListOrdered, Link as LinkIcon, ImagePlus, Undo2, Redo2, Trash2, Star, Loader2 } from "lucide-react";
 import { showPhoto, uploadPhoto } from "./photos";
+import { cleanPaste } from "./paste";
 
 // Scratch document for building/reading HTML: elements created here never load
 // their images, unlike ones made with the page's own `document`.
@@ -177,6 +180,80 @@ const Embed = TipTapNode.create({
   },
 });
 
+/**
+ * A selected photo (or embed) is one keystroke away from being replaced: by
+ * default, typing or pasting swaps the selection for the new text. A photo is
+ * selected right after it's added, so "add a photo, keep typing" would delete
+ * it. Instead, typing and pasting go into a paragraph just below it.
+ */
+const ProtectBlocks = Extension.create({
+  name: "protectBlocks",
+  addProseMirrorPlugins() {
+    const stepBelow = (view: EditorView) => {
+      const { state } = view;
+      const sel = state.selection;
+      if (!(sel instanceof NodeSelection) || !["photo", "embed"].includes(sel.node.type.name)) return false;
+      let tr = state.tr;
+      const next = tr.doc.resolve(sel.to).nodeAfter;
+      if (!next || !next.isTextblock || next.content.size > 0) tr = tr.insert(sel.to, state.schema.nodes.paragraph.create());
+      view.dispatch(tr.setSelection(TextSelection.create(tr.doc, sel.to + 1)));
+      return true;
+    };
+    return [
+      new Plugin({
+        props: {
+          handleTextInput(view, _from, _to, text) {
+            if (!stepBelow(view)) return false;
+            view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+            return true;
+          },
+          handlePaste(view) { stepBelow(view); return false; },
+        },
+      }),
+    ];
+  },
+});
+
+/**
+ * Put a photo into the article as its own block, never in the middle of a
+ * sentence and never on top of something else:
+ *  - a photo is selected       -> right after it (so several land in order)
+ *  - cursor in an empty line   -> in place of that line
+ *  - cursor at a block's start -> before that block
+ *  - anywhere else             -> after the block the cursor is in
+ * The new photo ends up selected (its caption boxes open) with a line to type on below it.
+ */
+function insertPhoto(editor: Editor, attrs: Record<string, unknown>, at?: number) {
+  const { state, view } = editor;
+  const { doc, selection, schema } = state;
+  const photo = schema.nodes.photo.create(attrs);
+  let tr = state.tr;
+  let pos: number;
+  let emptyLine = false;
+  if (at === undefined && selection instanceof NodeSelection) pos = selection.to;
+  else {
+    const $p = at !== undefined ? doc.resolve(Math.max(0, Math.min(at, doc.content.size))) : selection.$from;
+    if ($p.depth === 0) pos = $p.pos;
+    else {
+      const block = $p.node(1);
+      emptyLine = block.isTextblock && block.content.size === 0;
+      pos = emptyLine || (block.isTextblock && $p.parentOffset === 0) ? $p.before(1) : $p.after(1);
+    }
+  }
+  tr = emptyLine ? tr.replaceWith(pos, pos + 2, photo) : tr.insert(pos, photo);
+  if (pos + photo.nodeSize >= tr.doc.content.size) tr = tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
+  view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
+  view.focus();
+  // Bring it into view just under the sticky bars (which grow when a photo is selected).
+  setTimeout(() => {
+    const el = view.nodeDOM(pos) as HTMLElement | null;
+    const bars = document.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    if (box.top < bars + 8 || box.top > window.innerHeight - 120) window.scrollBy({ top: box.top - bars - 16, behavior: "smooth" });
+  }, 80);
+}
+
 /** The body as HTML. Built in the scratch document so serializing never makes the browser fetch photos. */
 function toHtml(editor: Editor): string {
   if (editor.isEmpty) return "";
@@ -212,23 +289,25 @@ export interface RichTextProps {
   onChange: (html: string) => void;
   onMakeCover: (src: string) => void;
   onError: (message: string) => void;
+  /** The headline as it stands, and how to set it — a pasted story's title line goes there when it's empty. */
+  title: string;
+  onTitle: (title: string) => void;
 }
 
-export default function RichText({ docKey, html, onChange, onMakeCover, onError }: RichTextProps) {
+export default function RichText({ docKey, html, onChange, onMakeCover, onError, title, onTitle }: RichTextProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(0);
   const [, force] = useState(0);
-  const handlers = useRef({ onChange, onError });
-  handlers.current = { onChange, onError };
+  const handlers = useRef({ onChange, onError, onTitle, title });
+  handlers.current = { onChange, onError, onTitle, title };
 
   const addPhotos = async (editor: Editor, files: File[], at?: number) => {
     for (const file of files) {
       setBusy((n) => n + 1);
       try {
         const src = await uploadPhoto(file);
-        const node = { type: "photo", attrs: { src, alt: "", caption: "", wrap: "none", imgAttrs: NEW_PHOTO_ATTRS } };
-        if (at !== undefined) editor.chain().insertContentAt(at, node).run();
-        else editor.chain().focus().insertContent(node).run();
+        // Only the first of several dropped photos goes where the mouse was; the rest follow it.
+        insertPhoto(editor, { src, alt: "", caption: "", wrap: "none", imgAttrs: NEW_PHOTO_ATTRS }, file === files[0] ? at : undefined);
       } catch (e: any) {
         handlers.current.onError(e?.message || "That photo couldn't be added.");
       } finally {
@@ -245,6 +324,7 @@ export default function RichText({ docKey, html, onChange, onMakeCover, onError 
       Placeholder.configure({ placeholder: "Write or paste the article here…" }),
       Photo,
       Embed,
+      ProtectBlocks,
     ],
     // Starts empty on purpose: the text is loaded just below, once the photo
     // node view is registered. (Content given here is first drawn without it,
@@ -252,8 +332,12 @@ export default function RichText({ docKey, html, onChange, onMakeCover, onError 
     content: "",
     editorProps: {
       attributes: { class: "article-body rr-editor prose prose-lg max-w-none font-body text-foreground leading-[1.85] focus:outline-none", "aria-label": "Article text" },
-      // Photos must go through “Add photo” (so they get resized and stored); strip any that ride along in pasted text.
-      transformPastedHTML: (pasted) => pasted.replace(/<img\b[^>]*>/gi, ""),
+      // Tidy what Word, Google Docs and web pages put on the clipboard (see paste.ts).
+      transformPastedHTML: (pasted) => {
+        const clean = cleanPaste(pasted, handlers.current.title);
+        if (clean.title) handlers.current.onTitle(clean.title);
+        return clean.html;
+      },
       handlePaste(_view, event) {
         const files = Array.from(event.clipboardData?.files || []).filter((f) => f.type.startsWith("image/"));
         if (!files.length || !editorRef.current) return false;
@@ -332,13 +416,13 @@ export default function RichText({ docKey, html, onChange, onMakeCover, onError 
           }}
         />
         {photo && (
-          <div className="basis-full mt-1.5 p-3 rounded-lg bg-neutral-50 border border-neutral-200 grid gap-2 sm:grid-cols-[1fr_1fr_auto] items-end" data-testid="photo-options">
+          <div className="basis-full mt-1.5 p-2 sm:p-3 rounded-lg bg-neutral-50 border border-neutral-200 grid gap-1.5 sm:gap-2 sm:grid-cols-[1fr_1fr_auto] items-end" data-testid="photo-options">
             <label className="text-xs font-semibold text-neutral-600">
-              Caption / photo credit (shown under the photo)
+              Caption / photo credit<span className="hidden sm:inline"> (shown under the photo)</span>
               <input className="rr-input mt-1" value={textOf(photo.caption || "")} placeholder="Optional" onChange={(e) => setPhoto({ caption: escapeHtml(e.target.value) })} />
             </label>
             <label className="text-xs font-semibold text-neutral-600">
-              Describe the photo (for blind readers and Google)
+              Describe the photo<span className="hidden sm:inline"> (for blind readers and Google)</span>
               <input className="rr-input mt-1" value={photo.alt || ""} placeholder="e.g. Chef Roy plating biscuits in her kitchen" onChange={(e) => setPhoto({ alt: e.target.value })} />
             </label>
             <div className="flex gap-1">

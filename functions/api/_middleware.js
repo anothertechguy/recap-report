@@ -5,14 +5,14 @@
 //  2. Anything that changes data must come from the editor's own pages.
 //  3. Every request except signing in needs a valid session cookie (_auth.js).
 import { json } from "./_lib.js";
-import { COOKIE, cookieFrom, readSession, renewIfDue, sessionCookie, ownerKeyOk } from "./_auth.js";
+import { COOKIE, cookieFrom, readSession, renewIfDue, sessionCookie, ownerKeyHash } from "./_auth.js";
 
 const NO_SESSION_NEEDED = new Set(["/api/login"]);
 
 export async function onRequest(context) {
   const { request, env } = context;
 
-  const missing = [!env.DRAFTS && "DRAFTS", !env.GITHUB_TOKEN && "GITHUB_TOKEN", !ownerKeyOk(env) && "OWNER_KEY"].filter(Boolean);
+  const missing = [!env.DRAFTS && "DRAFTS", !env.GITHUB_TOKEN && "GITHUB_TOKEN", !(await ownerKeyHash(env)) && "OWNER_KEY"].filter(Boolean);
   if (missing.length) return json({ error: "The editor is not configured yet (see SETUP-ADMIN.md).", setup: true, missing }, 503);
 
   // Blocks another website from acting on a signed-in journalist's behalf.

@@ -1,7 +1,8 @@
 // Sign-in for the editor, with no outside service and nothing to pay for.
 //
 // How it works, in one paragraph: the site owner signs in once with the
-// OWNER_KEY secret (set in Cloudflare next to GITHUB_TOKEN). From the Team
+// owner key (its fingerprint is in _owner.js; an OWNER_KEY secret in
+// Cloudflare, if set, replaces it). From the Team
 // page they add each journalist by name and get a personal sign-in link to
 // send them. A link works once and for 7 days; opening it puts a long-lived
 // session cookie in that browser. Removing someone ends all their sessions.
@@ -22,6 +23,7 @@
 // lock-out counter is needed (and none could be used to lock the team out).
 import { HttpError, newId, isId } from "./_lib.js";
 import { kv } from "./_drafts.js";
+import { OWNER_KEY_SHA256 } from "./_owner.js";
 
 export const COOKIE = "__Host-rr_session";
 const SESSION_SECONDS = 400 * 86400; // browsers cap a cookie's life at 400 days
@@ -35,8 +37,18 @@ const sha256 = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEn
 const randomToken = () =>
   btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-/** The owner key must be long enough that guessing it is hopeless; a short one counts as "not set". */
-export const ownerKeyOk = (env) => typeof env.OWNER_KEY === "string" && env.OWNER_KEY.trim().length >= 24;
+/**
+ * The SHA-256 the owner key must hash to, or "" when there is no usable key.
+ * An OWNER_KEY secret wins when set (and must be long enough that guessing is
+ * hopeless — a short one counts as "not set", it never falls back); otherwise
+ * the fingerprint committed in _owner.js.
+ */
+export async function ownerKeyHash(env, builtIn = OWNER_KEY_SHA256) {
+  if (env.OWNER_KEY !== undefined && env.OWNER_KEY !== null && env.OWNER_KEY !== "") {
+    return typeof env.OWNER_KEY === "string" && env.OWNER_KEY.trim().length >= 24 ? sha256(env.OWNER_KEY.trim()) : "";
+  }
+  return /^[0-9a-f]{64}$/.test(builtIn || "") ? builtIn : "";
+}
 
 export const cleanName = (name) => String(name ?? "").replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -95,8 +107,9 @@ export async function redeemInvite(env, token) {
 }
 
 /** The site owner's way in (first time, or after losing every signed-in browser). */
-export async function ownerSignIn(env, key, name) {
-  if (!ownerKeyOk(env) || typeof key !== "string" || (await sha256(key.trim())) !== (await sha256(env.OWNER_KEY.trim()))) {
+export async function ownerSignIn(env, key, name, builtIn) {
+  const expected = await ownerKeyHash(env, builtIn);
+  if (!expected || typeof key !== "string" || !key.trim() || (await sha256(key.trim())) !== expected) {
     throw new HttpError(401, "That owner key isn't right.");
   }
   const clean = cleanName(name);

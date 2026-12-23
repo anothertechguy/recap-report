@@ -119,6 +119,8 @@ section("sanitizer");
   eq(s('<font color="red">red</font> <marquee>m</marquee>'), "red m", "unknown tags are unwrapped, text kept");
   eq(s("<p>1 < 2 and <3</p>"), "<p>1 &lt; 2 and &lt;3</p>", "stray < is escaped");
   eq(s("<p>a</p><!-- c --><p>b</p>"), "<p>a</p><p>b</p>", "comments are removed");
+  eq(s("<p>a</p><p></p><p>&nbsp;</p><p> <br> </p><p><br/></p><h2>\u00a0</h2><p>b</p>"), "<p>a</p><p>b</p>", "blank spacer paragraphs (Enter pressed twice, Word pastes) are removed");
+  eq(s('<p><img src="https://therecapreport.com/wp-content/uploads/2026/12/a.jpg" alt=""></p><p>0</p><p>&amp;</p><ul><li><p>x</p></li></ul>'), '<p><img src="https://therecapreport.com/wp-content/uploads/2026/12/a.jpg" alt=""></p><p>0</p><p>&amp;</p><ul><li><p>x</p></li></ul>', "…but a paragraph holding only a photo, a digit or a symbol is not blank");
   const good = '<figure class="rr-photo"><img class="inline-figure" loading="lazy" decoding="async" src="https://therecapreport.com/wp-content/uploads/2026/12/a-b1c2d.jpg" alt="A &amp; B"><figcaption>Cap</figcaption></figure><h2>S</h2><p><strong>b</strong> <em>i</em> <u>u</u><br></p><ul><li>x</li></ul><blockquote><p>q</p></blockquote>';
   eq(s(good), good, "everything the editor produces passes through unchanged");
   eq(s(s('<p class="a" data-x="1" style="width: 285px">t</p>')), '<p class="a" data-x="1" style="width: 285px">t</p>', "sanitizing is stable when repeated");
@@ -350,11 +352,29 @@ section("signing in (built-in, no outside service)");
 
   // locked until set up
   const anon = browser();
-  for (const missing of ["DRAFTS", "GITHUB_TOKEN", "OWNER_KEY"]) {
+  for (const missing of ["DRAFTS", "GITHUB_TOKEN"]) {
     const r = await anon.go("articles", { e: { ...env, [missing]: undefined } });
     ok(r.status === 503 && r.missing.join() === missing, `not set up (${missing} missing) -> locked, and it says which setting is missing`);
   }
   eq((await anon.go("login", { body: { ownerKey: "short" }, e: { ...env, OWNER_KEY: "short" } })).status, 503, "an owner key that is too short to be safe counts as not set up");
+  {
+    // The owner key normally isn't a Cloudflare setting at all: only its fingerprint is in the code.
+    const auth = await api("_auth.js");
+    const { OWNER_KEY_SHA256 } = await api("_owner.js");
+    ok(/^[0-9a-f]{64}$/.test(OWNER_KEY_SHA256), "the repo carries an owner-key fingerprint (never the key)");
+    const bare = { DRAFTS: fakeKV() };
+    eq(await auth.ownerKeyHash(bare), OWNER_KEY_SHA256, "with no OWNER_KEY setting, the committed fingerprint is what counts");
+    eq((await anon.go("articles", { e: { ...env, OWNER_KEY: undefined } })).status, 401, "…so the editor is set up without an OWNER_KEY setting");
+    const key = crypto.randomBytes(32).toString("base64url"), fp = crypto.createHash("sha256").update(key).digest("hex");
+    eq((await auth.ownerSignIn(bare, key, "Sean", fp)).role, "owner", "the key that matches the fingerprint signs the owner in");
+    let refused = 0;
+    for (const bad of ["", " ", fp, key + "x", key.slice(1), "A".repeat(43)]) { try { await auth.ownerSignIn(bare, bad, "Sean", fp); } catch (e) { if (e.status === 401) refused++; } }
+    eq(refused, 6, "anything else — including the fingerprint itself — is refused");
+    let overridden; try { await auth.ownerSignIn({ ...bare, OWNER_KEY }, key, "Sean", fp); } catch (e) { overridden = e.status; }
+    eq(overridden, 401, "an OWNER_KEY setting replaces the committed key (that is how to retire it without a commit)");
+    eq(await auth.ownerKeyHash({ OWNER_KEY: "short" }, fp), "", "a too-short OWNER_KEY setting locks the editor rather than falling back");
+    eq(await auth.ownerKeyHash({}, ""), "", "no setting and no fingerprint -> not set up");
+  }
   eq((await anon.go("articles")).status, 401, "no cookie -> not signed in");
   const reads = () => kv.reads;
   kv.reads = 0; const realGet = kv.get.bind(kv); kv.get = async (...a) => { kv.reads++; return realGet(...a); };

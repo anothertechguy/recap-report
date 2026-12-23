@@ -8,7 +8,8 @@
 // content/articles/ and public/images/ in this checkout (the dev site updates
 // instantly), and drafts/uploads go to .admin-dev/ (git-ignored). There is no
 // sign-in locally — you are ADMIN_DEV_USER, a team manager — unless you start it
-// with OWNER_KEY=<24+ characters> set, which switches the real sign-in on.
+// with ADMIN_SIGNIN=1 (real sign-in, the site's real owner key) or
+// OWNER_KEY=<24+ characters> (real sign-in, a throwaway key).
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -101,8 +102,10 @@ export default function adminDev() {
     __REPO: localRepo(ROOT),
     ASSETS: { fetch: async () => new Response(JSON.stringify({ commit: "" })) },
   };
-  const realSignIn = !!process.env.OWNER_KEY;
-  if (realSignIn) Object.assign(env, { OWNER_KEY: process.env.OWNER_KEY, GITHUB_TOKEN: "local" });
+  // ADMIN_SIGNIN=1: the real sign-in, with the site's real owner key (the one whose fingerprint is in
+  // functions/api/_owner.js). OWNER_KEY=<24+ chars>: the real sign-in with a throwaway key.
+  const realSignIn = !!process.env.OWNER_KEY || process.env.ADMIN_SIGNIN === "1";
+  if (realSignIn) Object.assign(env, { GITHUB_TOKEN: "local" }, process.env.OWNER_KEY ? { OWNER_KEY: process.env.OWNER_KEY } : {});
   return {
     name: "admin-dev-api",
     apply: "serve",

@@ -61,7 +61,7 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
           <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-3" role="status">
             <h2 className="font-semibold text-emerald-950">{fresh.mine ? "Your sign-in link for another device" : `Sign-in link for ${fresh.name}`}</h2>
             <p className="text-sm text-emerald-900">
-              {fresh.mine ? "Open this on your other phone or computer." : `Send this to ${fresh.name} by text or email. Opening it signs them in — there's no password.`}{" "}
+              {fresh.mine ? "Open this on your other phone or computer." : `Send this to ${fresh.name} by text or email. They open it and press “Sign in” — there's no password.`}{" "}
               It works <b>once</b> and for <b>{data?.linkDays ?? 7} days</b>, and it won't be shown again after you leave this page.
             </p>
             <CopyBox text={fresh.url} label="Sign-in link" />
@@ -78,7 +78,7 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
                   {p.you && <span className="rr-chip">you</span>}
                   {p.role === "owner" && <span className="rr-chip">manages the team</span>}
                   <span className="flex-1" />
-                  <button className="rr-btn-quiet" onClick={() => link(p.you ? undefined : p.id, p.name, p.you)} disabled={!!busy}><Link2 size={15} /> <span className="hidden sm:inline">New sign-in link</span></button>
+                  <button className="rr-btn-quiet" onClick={() => link(p.you ? undefined : p.id, p.name, p.you)} disabled={!!busy} aria-label={`New sign-in link for ${p.name}`}><Link2 size={15} /> <span className="hidden sm:inline">New sign-in link</span></button>
                   {!p.you && <button className="rr-btn-quiet !text-red-700" onClick={() => remove(p.id, p.name)} disabled={!!busy} aria-label={`Remove ${p.name}`}><Trash2 size={15} /></button>}
                 </li>
               ))}

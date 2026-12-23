@@ -2,14 +2,14 @@
    .article-body rules (src/index.css) so it looks like the published page. */
 body { font-family: var(--font-body); }
 
-.rr-btn { @apply inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-neutral-900 text-white text-sm font-semibold transition-colors hover:bg-neutral-700 disabled:opacity-40 disabled:pointer-events-none; }
-.rr-btn-quiet { @apply inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-40 disabled:pointer-events-none; }
+.rr-btn { @apply inline-flex shrink-0 items-center gap-2 whitespace-nowrap h-9 px-4 rounded-lg bg-neutral-900 text-white text-sm font-semibold transition-colors hover:bg-neutral-700 disabled:opacity-40 disabled:pointer-events-none; }
+.rr-btn-quiet { @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap h-9 px-3 rounded-lg text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-40 disabled:pointer-events-none; }
 .rr-menu { @apply w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left hover:bg-neutral-100 disabled:opacity-40 disabled:pointer-events-none; }
 .rr-input { @apply block w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900; }
 .rr-label { @apply block text-xs font-semibold uppercase tracking-wider text-neutral-500 mb-2; }
 .rr-h2 { @apply font-headline text-2xl font-bold text-neutral-950; }
 .rr-card { @apply bg-white border border-neutral-200 rounded-2xl overflow-hidden; }
-.rr-row { @apply w-full flex items-center gap-3 px-5 py-3.5 text-left hover:bg-neutral-50 cursor-pointer; }
+.rr-row { @apply w-full flex items-center gap-3 px-4 sm:px-5 py-3.5 text-left hover:bg-neutral-50 cursor-pointer; }
 .rr-chip { @apply shrink-0 px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 text-xs font-medium; }
 
 .rr-editor { min-height: 50vh; padding-bottom: 30vh; }

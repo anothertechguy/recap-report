@@ -43,7 +43,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   let data: any = null;
   try { data = await res.json(); } catch { /* not JSON */ }
   if (!res.ok || !data) {
-    if (res.status === 401 && data?.signedOut) throw new ApiError(401, "You're signed out on this browser. Open your sign-in link in a new tab (or ask for a new one), then come back here — your work on this page is safe.", data);
+    if (res.status === 401 && data?.signedOut) throw new ApiError(401, "You're signed out on this browser. Ask for a new sign-in link, open it in another tab, then come back here and save again — your work on this page is safe.", data);
     throw new ApiError(res.status, data?.error || "Something went wrong. Please try again.", data || {});
   }
   return data as T;

@@ -85,7 +85,7 @@ export function SignIn({ onDone }: { onDone: () => void }) {
             <input className="rr-input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required maxLength={60} /></label>
           <label className="block"><span className="rr-label">Owner key</span>
             <input className="rr-input" type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="current-password" required />
-            <span className="block text-xs text-neutral-500 mt-1.5">The <code>OWNER_KEY</code> secret set in Cloudflare.</span></label>
+            <span className="block text-xs text-neutral-500 mt-1.5">The long key from when the editor was set up (it should be in your password manager).</span></label>
           {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
           <button className="rr-btn" disabled={busy}>{busy ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />} Sign in</button>
         </form>
@@ -97,7 +97,7 @@ export function SignIn({ onDone }: { onDone: () => void }) {
 const SETTING: Record<string, string> = {
   DRAFTS: "Draft storage — a KV namespace bound as DRAFTS",
   GITHUB_TOKEN: "GitHub token — a secret named GITHUB_TOKEN",
-  OWNER_KEY: "Owner key — a secret named OWNER_KEY (24+ characters)",
+  OWNER_KEY: "Owner key — the OWNER_KEY secret is set but shorter than 24 characters",
 };
 
 /** Shown until the three Cloudflare settings exist. Also hands the owner a strong key to use. */
@@ -115,7 +115,7 @@ export function NotSetUp({ error, onRetry }: { error: ApiError; onRetry: () => v
       </>)}
       {missing.includes("OWNER_KEY") && (
         <div className="space-y-2 pt-3 border-t border-neutral-100">
-          <p className="text-sm text-neutral-600">Need an owner key? Here is a freshly made random one. Paste it into Cloudflare as <code>OWNER_KEY</code> and keep a copy in your password manager — it's how you sign in the first time.</p>
+          <p className="text-sm text-neutral-600">Replace it with a long random one (here is a freshly made one), or delete the <code>OWNER_KEY</code> secret to go back to the key the site was set up with.</p>
           <CopyBox text={suggestion} label="Suggested owner key" />
         </div>
       )}

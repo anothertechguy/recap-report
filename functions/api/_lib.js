@@ -138,8 +138,11 @@ export function sanitizeHtml(input) {
     if (m[1]) { if (!VOID.has(tag)) out += `</${tag}>`; continue; }
     out += `<${tag}${cleanAttrs(tag, m[3].replace(/\/\s*$/, ""))}>`;
   }
-  return (out + text(html.slice(last))).trim();
+  // Blank spacer paragraphs (Enter pressed twice, or pasted from Word) would
+  // show as uneven gaps on the article page.
+  return (out + text(html.slice(last))).replace(EMPTY_BLOCK, "").trim();
 }
+const EMPTY_BLOCK = /<(p|h[1-6])(?:\s[^>]*)?>(?:\s|&nbsp;|\u00a0|<br\s*\/?>)*<\/\1>/gi;
 
 /** Site-relative image paths ("2026/12/photo.jpg") referenced by cover + body. */
 export function imageRefs(...htmlOrUrls) {
