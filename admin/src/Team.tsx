@@ -2,7 +2,7 @@
 // the team see everyone; a writer sees only their own account.
 import { useEffect, useState } from "react";
 import { ArrowLeft, Link2, Loader2, LogOut, Trash2, UserPlus } from "lucide-react";
-import { api, joinUrl, type GitHubLink, type Team as TeamData } from "./api";
+import { api, joinUrl, notePersonAdded, notePersonRemoved, withRecentPeople, type GitHubLink, type Team as TeamData } from "./api";
 import { ConnectGitHub, CopyBox } from "./Gate";
 
 interface Fresh { name: string; url: string; mine: boolean }
@@ -19,7 +19,8 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
 
   const load = async () => {
     try {
-      const team = await api.team();
+      const got = await api.team();
+      const team = got.role === "owner" ? { ...got, people: withRecentPeople(got.people) } : got;
       setData(team);
       if (team.role === "owner") setGithub(await api.github().catch(() => null));
     } catch (e: any) { if (e?.status === 401) return onSignedOut(); setError(e?.message || "Couldn't load the team."); }
@@ -35,6 +36,7 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
     e.preventDefault();
     run("add", async () => {
       const r = await api.addPerson(name, manager);
+      notePersonAdded(r.person);
       setFresh({ name: r.person.name, url: joinUrl(r.token), mine: false });
       setData((d) => (d ? { ...d, people: [...d.people, r.person] } : d));
       setName(""); setManager(false);
@@ -44,7 +46,7 @@ export default function Team({ onExit, onSignedOut }: { onExit: () => void; onSi
     run(`link:${id || "me"}`, async () => { const r = await api.signInLink(id); setFresh({ name: who, url: joinUrl(r.token), mine }); });
   const remove = (id: string, who: string) => {
     if (!window.confirm(`Remove ${who}? They'll be signed out everywhere and can't get back in. Their drafts and articles stay.`)) return;
-    run(`remove:${id}`, async () => { await api.removePerson(id); setData((d) => (d ? { ...d, people: d.people.filter((p) => p.id !== id) } : d)); setFresh(null); });
+    run(`remove:${id}`, async () => { await api.removePerson(id); notePersonRemoved(id); setData((d) => (d ? { ...d, people: d.people.filter((p) => p.id !== id) } : d)); setFresh(null); });
   };
   const signOut = () => run("out", async () => { await api.logout(); onSignedOut(); });
 

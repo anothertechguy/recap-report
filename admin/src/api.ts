@@ -137,3 +137,27 @@ export function withRecentDrafts(drafts: DraftRow[]): DraftRow[] {
   }
   return out;
 }
+
+// ---- The same for the Team page: someone you just added (or removed) shows
+// correctly even if storage hasn't caught up with its listing yet.
+const PEOPLE_KEY = "rr-recent-people";
+type RecentPeople = { added: Record<string, Person & { t: number }>; removed: Record<string, number> };
+const readPeople = (): RecentPeople => {
+  try {
+    const r = JSON.parse(sessionStorage.getItem(PEOPLE_KEY) || "null") as RecentPeople | null;
+    if (r?.added && r?.removed) return r;
+  } catch { /* fall through */ }
+  return { added: {}, removed: {} };
+};
+const writePeople = (r: RecentPeople) => { try { sessionStorage.setItem(PEOPLE_KEY, JSON.stringify(r)); } catch { /* fine */ } };
+export function notePersonAdded(person: Person) { const r = readPeople(); r.added[person.id] = { ...person, t: Date.now() }; delete r.removed[person.id]; writePeople(r); }
+export function notePersonRemoved(id: string) { const r = readPeople(); delete r.added[id]; r.removed[id] = Date.now(); writePeople(r); }
+export function withRecentPeople(people: Person[]): Person[] {
+  const r = readPeople(), now = Date.now();
+  for (const [id, p] of Object.entries(r.added)) if (now - p.t > RECENT_MS) delete r.added[id];
+  for (const [id, t] of Object.entries(r.removed)) if (now - t > RECENT_MS) delete r.removed[id];
+  writePeople(r);
+  const out = people.filter((p) => !(p.id in r.removed));
+  for (const { t: _t, ...p } of Object.values(r.added)) if (!out.some((x) => x.id === p.id)) out.push(p);
+  return out;
+}

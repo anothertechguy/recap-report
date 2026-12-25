@@ -12,7 +12,13 @@ const ownerOnly = (data) => {
 };
 
 export const onRequestGet = handler(async ({ env, data }) => {
-  const people = (await listPeople(env)).map((p) => ({ id: p.id, name: p.name, role: p.role, createdAt: p.createdAt, you: p.id === data.userId }));
+  const listed = await listPeople(env);
+  // Storage can take up to a minute to list a new record; whoever is asking is always on their own list.
+  if (!listed.some((p) => p.id === data.userId)) {
+    const me = await getPerson(env, data.userId);
+    if (me) listed.unshift(me);
+  }
+  const people = listed.map((p) => ({ id: p.id, name: p.name, role: p.role, createdAt: p.createdAt, you: p.id === data.userId }));
   return { me: data.user, role: data.role, people: data.role === "owner" ? people : people.filter((p) => p.you), linkDays: INVITE_DAYS };
 });
 

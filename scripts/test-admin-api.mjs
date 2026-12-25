@@ -461,6 +461,15 @@ section("signing in (built-in, no outside service)");
   const acts = (await owner.go("articles")).activity.map((a) => `${a.user} ${a.action} ${a.title}`);
   ok(acts.includes("Sean added to the team: Jordan Ellis") && acts.includes("Sean removed from the team: Jordan Ellis"), "adding and removing people is in the activity log");
 
+  // Cloudflare's storage can take up to a minute to list a new record.
+  {
+    const list = kv.list;
+    kv.list = async (o = {}) => (o.prefix === "usr:" ? { keys: [], list_complete: true } : list.call(kv, o));
+    const lag = await owner.go("people");
+    ok(lag.people.length === 1 && lag.people[0].you && lag.people[0].name === "Sean", "the Team page always lists whoever is looking, even before storage's listing has caught up");
+    kv.list = list;
+  }
+
   // a second manager
   const co = await owner.go("people", { body: { action: "add", name: "Editor In Chief", owner: true } });
   const chief = browser();
