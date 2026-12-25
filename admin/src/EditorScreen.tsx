@@ -2,7 +2,7 @@
 // publish controls. Used for new articles, drafts and live articles alike.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, CloudUpload, ExternalLink, History as HistoryIcon, ImagePlus, Loader2, MoreHorizontal, Send, Trash2, X } from "lucide-react";
-import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, noteDraftSaved, noteDraftRemoved, noteDraftTrashed, noteDraftUntrashed, DRAFTS_CHANGED, type Doc } from "./api";
+import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, noteDraftSaved, noteDraftRemoved, noteDraftTrashed, noteDraftUntrashed, noteMyChange, DRAFTS_CHANGED, type Doc } from "./api";
 import History, { type Restored } from "./History";
 import { showPhoto, uploadPhoto } from "./photos";
 import RichText from "./RichText";
@@ -214,7 +214,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
     setBusy("publishing"); setError(""); setNote("");
     try {
       const r = await api.publish(m.kind === "published" ? { slug: m.slug, doc: d, baseVersion: m.version, force } : { draftId: m.kind === "draft" ? m.id : undefined, doc: d });
-      clearBackup(m);
+      clearBackup(m); noteMyChange(r.sha);
       if (m.kind === "draft") noteDraftRemoved(m.id);
       if (d.byline.trim()) localStorage.setItem(BYLINE_KEY, d.byline.trim());
       const next: Mode = { kind: "published", slug: r.slug, version: r.version };
@@ -251,6 +251,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
     setHistory(false); setRestore(null); setError("");
     setDoc(r.doc); setSaved(r.doc); setDocKey(`version:${Date.now()}`);
     if (r.kind === "published") {
+      noteMyChange(r.sha);
       const next: Mode = { kind: "published", slug: r.slug, version: r.version };
       setMode(next); setSavedAt(new Date().toISOString());
       state.current = { ...state.current, mode: next, doc: r.doc, dirty: false };
@@ -286,7 +287,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
   const unpublish = async () => {
     if (!mode || mode.kind !== "published") return;
     setBusy("working"); setError("");
-    try { const r = await api.unpublish(mode.slug); clearBackup(mode); noteDraftSaved({ id: r.draftId, title: doc.title, updatedAt: new Date().toISOString(), updatedBy: "you", originSlug: mode.slug }); onOpen({ kind: "draft", id: r.draftId }); } catch (e) { fail(e); } finally { setBusy(""); }
+    try { const r = await api.unpublish(mode.slug); clearBackup(mode); noteMyChange(r.sha); noteDraftSaved({ id: r.draftId, title: doc.title, updatedAt: new Date().toISOString(), updatedBy: "you", originSlug: mode.slug }); onOpen({ kind: "draft", id: r.draftId }); } catch (e) { fail(e); } finally { setBusy(""); }
   };
   const removeDraft = async () => {
     if (!mode) return;

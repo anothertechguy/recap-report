@@ -5,7 +5,7 @@
 // can itself be undone.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { History as HistoryIcon, Loader2, RotateCcw, X } from "lucide-react";
-import { api, who, type Doc, type Version } from "./api";
+import { api, who, madeHere, type Doc, type Version } from "./api";
 
 export type HistoryTarget = { kind: "published"; slug: string; version: string } | { kind: "draft"; id: string };
 export type Restored = { kind: "published"; slug: string; sha: string; version: string; doc: Doc; at: string } | { kind: "draft"; id: string; version: number; doc: Doc; updatedAt: string; at: string };
@@ -96,7 +96,7 @@ export default function History({ target, unsaved, onClose, onRestored }: { targ
                 className={`w-full text-left rounded-lg px-3 py-2.5 text-sm ${picked?.v === v.v ? "bg-neutral-900 text-white" : v.gone ? "text-neutral-400" : "hover:bg-neutral-100"}`}>
                 <span className="block font-medium">{when(v.at)}</span>
                 <span className={`block text-xs mt-0.5 ${picked?.v === v.v ? "text-white/80" : "text-neutral-500"}`}>
-                  {v.current ? (live ? `On the site now · ${v.what}` : "The draft as it is now") : v.what}{v.by ? ` · ${who(v.by)}` : ""}{typeof v.words === "number" ? ` · ${v.words.toLocaleString("en-US")} word${v.words === 1 ? "" : "s"}` : ""}
+                  {v.current ? (live ? `On the site now · ${v.what}` : "The draft as it is now") : v.what}{v.by ? ` · ${who(v.by)}` : madeHere(v.v) ? " · you" : ""}{typeof v.words === "number" ? ` · ${v.words.toLocaleString("en-US")} word${v.words === 1 ? "" : "s"}` : ""}
                 </span>
               </button>
             ))}

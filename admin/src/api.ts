@@ -126,6 +126,18 @@ const readRecent = (): Recent => {
   return { saved: {}, removed: {}, trashed: {}, untrashed: {} };
 };
 const writeRecent = (r: Recent) => { try { sessionStorage.setItem(RECENT_KEY, JSON.stringify(r)); } catch { /* fine */ } };
+// Who made a change is read from the activity log, whose listing can run a minute behind. A change
+// made from this browser is known at once, so "Earlier versions" can say "you" straight away.
+const MINE_KEY = "rr-my-changes";
+const readMine = (): Record<string, number> => { try { return JSON.parse(sessionStorage.getItem(MINE_KEY) || "{}") || {}; } catch { return {}; } };
+export function noteMyChange(sha: string) {
+  const now = Date.now(), m = readMine();
+  for (const k of Object.keys(m)) if (now - m[k] > 600_000) delete m[k];
+  m[sha] = now;
+  try { sessionStorage.setItem(MINE_KEY, JSON.stringify(m)); } catch { /* fine */ }
+}
+export const madeHere = (sha: string) => Date.now() - (readMine()[sha] || 0) < 600_000;
+
 /** Fired when the lists above change after the front page has already loaded (a save that finished late). */
 export const DRAFTS_CHANGED = "rr:drafts-changed";
 export function noteDraftSaved(row: DraftRow) {
