@@ -251,5 +251,6 @@ export async function blobSha(text) {
 }
 
 export const isSlug = (s) => typeof s === "string" && /^[a-z0-9-]{1,160}$/.test(s);
+export const isSha = (s) => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
 export const isId = (s) => typeof s === "string" && /^[a-z0-9]{6,24}$/.test(s);
 export const isImagePath = (s) => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._ ()\/-]{0,200}$/.test(s) && !s.includes("..");

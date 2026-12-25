@@ -18,7 +18,7 @@ export const onRequestPost = handler(async ({ request, env, data }) => {
   await putDraft(env, draft); // keep the text safe first, then remove it from the site
   try {
     const { sha } = await repo.transact(async () => ({ message: `Unpublish: ${file.data.title}`, del: [articleFile(slug)] }));
-    await logActivity(env, data.user, "unpublished", file.data.title);
+    await logActivity(env, data.user, "unpublished", file.data.title, sha);
     return { draftId: draft.id, sha };
   } catch (e) {
     await deleteDraft(env, draft.id).catch(() => {});

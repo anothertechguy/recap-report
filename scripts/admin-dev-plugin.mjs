@@ -21,7 +21,10 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 function diskKV(dir) {
   const file = (key) => (fs.mkdirSync(dir, { recursive: true }), path.join(dir, encodeURIComponent(key)));
   const read = (key) => {
-    try { return JSON.parse(fs.readFileSync(file(key), "utf8")); } catch { return null; }
+    try {
+      const e = JSON.parse(fs.readFileSync(file(key), "utf8"));
+      return e.expires && e.expires < Date.now() ? null : e;
+    } catch { return null; }
   };
   return {
     async get(key, type = "text") {
@@ -29,15 +32,19 @@ function diskKV(dir) {
       if (!e) return null;
       return type === "json" ? JSON.parse(e.value) : e.value;
     },
+    async getWithMetadata(key, type = "text") {
+      return { value: await this.get(key, type), metadata: read(key)?.metadata ?? null };
+    },
     async put(key, value, opts = {}) {
-      fs.writeFileSync(file(key), JSON.stringify({ value: String(value), metadata: opts.metadata ?? null }));
+      const expires = opts.expirationTtl ? Date.now() + opts.expirationTtl * 1000 : undefined; // like KV: gone after that
+      fs.writeFileSync(file(key), JSON.stringify({ value: String(value), metadata: opts.metadata ?? null, expires }));
     },
     async delete(key) {
       fs.rmSync(file(key), { force: true });
     },
     async list({ prefix = "", limit = 1000 } = {}) {
       fs.mkdirSync(dir, { recursive: true });
-      const names = fs.readdirSync(dir).map(decodeURIComponent).filter((k) => k.startsWith(prefix)).sort();
+      const names = fs.readdirSync(dir).map(decodeURIComponent).filter((k) => k.startsWith(prefix) && read(k)).sort();
       return { keys: names.slice(0, limit).map((name) => ({ name, metadata: read(name)?.metadata ?? undefined })), list_complete: names.length <= limit };
     },
   };
@@ -61,13 +68,36 @@ function localRepo(root) {
     for (const p of files.keys()) if (p.startsWith("content/")) files.set(p, blobSha(fs.readFileSync(path.join(root, p))));
     return files;
   };
+  // "Earlier versions" needs a past: every local publish is remembered in .admin-dev/history.json
+  // (the real site reads this from git). A file the editor never touched has one version: itself.
+  const histFile = path.join(root, ".admin-dev", "history.json");
+  const readHist = () => { try { return JSON.parse(fs.readFileSync(histFile, "utf8")); } catch { return {}; } };
+  const asItIs = (p) => {
+    const abs = path.join(root, p);
+    if (!fs.existsSync(abs)) return [];
+    const buf = fs.readFileSync(abs);
+    return [{ sha: blobSha(buf), at: fs.statSync(abs).mtime.toISOString(), message: "Add article", text: buf.toString("utf8") }];
+  };
+  const remember = (p, sha, message, text) => {
+    const all = readHist();
+    all[p] = [{ sha, at: new Date().toISOString(), message, text }, ...(all[p] || asItIs(p))];
+    fs.mkdirSync(path.dirname(histFile), { recursive: true });
+    fs.writeFileSync(histFile, JSON.stringify(all));
+  };
   return {
     branch: "(local files)",
-    async readJson(p) {
+    async readJson(p, ref) {
+      if (ref) {
+        const hit = (readHist()[p] || asItIs(p)).find((c) => c.sha === ref);
+        return hit && hit.text != null ? { data: JSON.parse(hit.text), version: blobSha(Buffer.from(hit.text)) } : null;
+      }
       const abs = path.join(root, p);
       if (!fs.existsSync(abs)) return null;
       const buf = fs.readFileSync(abs);
       return { data: JSON.parse(buf.toString("utf8")), version: blobSha(buf) };
+    },
+    async history(p) {
+      return (readHist()[p] || asItIs(p)).map(({ sha, at, message }) => ({ sha, at, message }));
     },
     async readFolder(dir) {
       const abs = path.join(root, dir);
@@ -80,14 +110,17 @@ function localRepo(root) {
       });
     },
     async transact(plan) {
-      const { put = [], del = [], result } = await plan(snapshotFiles());
+      const { message = "", put = [], del = [], result } = await plan(snapshotFiles());
+      const sha = crypto.randomBytes(20).toString("hex");
+      for (const f of put) if (f.text !== undefined && f.path.startsWith("content/articles/")) remember(f.path, sha, message, f.text);
+      for (const p of del) if (p.startsWith("content/articles/") && fs.existsSync(path.join(root, p))) remember(p, sha, message, null);
       for (const f of put) {
         const abs = path.join(root, f.path);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
         fs.writeFileSync(abs, f.text !== undefined ? f.text : Buffer.from(f.base64, "base64"));
       }
       for (const p of del) fs.rmSync(path.join(root, p), { force: true });
-      return { sha: crypto.randomBytes(20).toString("hex"), result };
+      return { sha, result };
     },
     async isLive() {
       return { state: "live" };

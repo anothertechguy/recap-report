@@ -18,8 +18,11 @@ export const emptyDoc = (): Doc => ({ title: "", category: "", categories: [], b
 export interface PublishedRow { slug: string; title: string; date: string; category: string; byline: string; updatedAt: string }
 export interface DraftRow { id: string; title?: string; updatedAt?: string; updatedBy?: string; originSlug?: string }
 export interface RequestRow { id: string; title?: string; at?: string; by?: string }
+export interface TrashRow { id: string; title?: string; deletedAt?: string; deletedBy?: string }
+/** One earlier version of an article or draft (see History.tsx). */
+export interface Version { v: string; at: string; what: string; by: string; current: boolean; gone?: boolean; words?: number | null }
 export interface ActivityRow { at: string; user: string; action: string; title: string }
-export interface Overview { me: string; role: "owner" | "writer"; githubExpires?: string; published: PublishedRow[]; drafts: DraftRow[]; requests: RequestRow[]; activity: ActivityRow[] }
+export interface Overview { me: string; role: "owner" | "writer"; githubExpires?: string; published: PublishedRow[]; drafts: DraftRow[]; requests: RequestRow[]; trash: TrashRow[]; trashDays: number; activity: ActivityRow[] }
 export interface Person { id: string; name: string; role: "owner" | "writer"; createdAt: string; you: boolean }
 export interface GitHubLink { connected: boolean; source: "" | "editor" | "cloudflare"; expires: string; at: string; overridden?: boolean }
 export interface Team { me: string; role: "owner" | "writer"; people: Person[]; linkDays: number }
@@ -34,10 +37,13 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
+async function call<T>(path: string, body?: unknown, opts: { keepalive?: boolean } = {}): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, body === undefined ? { credentials: "same-origin" } : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const text = body === undefined ? "" : JSON.stringify(body);
+    // keepalive lets a save finish after the page is closed; browsers only allow it for small requests.
+    const keepalive = !!opts.keepalive && text.length < 60_000;
+    res = await fetch(path, body === undefined ? { credentials: "same-origin" } : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: text, keepalive });
   } catch {
     throw new ApiError(0, "Couldn't reach the site. Check your internet connection and try again. Your work on this page is safe.");
   }
@@ -54,10 +60,17 @@ export const api = {
   overview: () => call<Overview>("/api/articles"),
   load: (target: { slug: string } | { draft: string }) =>
     call<Loaded>("slug" in target ? `/api/article?slug=${encodeURIComponent(target.slug)}` : `/api/article?draft=${encodeURIComponent(target.draft)}`),
-  save: (body: { id?: string; doc: Doc; baseVersion?: number; force?: boolean }) => call<{ id: string; version: number; updatedAt: string }>("/api/save", body),
+  save: (body: { id?: string; doc: Doc; baseVersion?: number; force?: boolean }, opts?: { keepalive?: boolean }) => call<{ id: string; version: number; updatedAt: string }>("/api/save", body, opts),
   publish: (body: { draftId?: string; slug?: string; doc: Doc; baseVersion?: string; force?: boolean }) => call<{ slug: string; sha: string; version: string }>("/api/publish", body),
   unpublish: (slug: string) => call<{ draftId: string; sha: string }>("/api/unpublish", { slug }),
-  remove: (id: string) => call<{ ok: true }>("/api/delete", { id }),
+  remove: (id: string) => call<{ ok: true; days: number }>("/api/delete", { id }),
+  untrash: (id: string) => call<{ id: string }>("/api/restore", { trash: id }),
+  history: (t: { slug: string } | { draft: string }) =>
+    call<{ kind: "published" | "draft"; versions: Version[]; days?: number }>("slug" in t ? `/api/history?slug=${encodeURIComponent(t.slug)}` : `/api/history?draft=${encodeURIComponent(t.draft)}`),
+  version: (t: { slug: string } | { draft: string }, v: string) =>
+    call<{ doc: Doc; words: number }>(("slug" in t ? `/api/history?slug=${encodeURIComponent(t.slug)}` : `/api/history?draft=${encodeURIComponent(t.draft)}`) + `&v=${encodeURIComponent(v)}`),
+  restoreArticle: (body: { slug: string; v: string; baseVersion?: string; force?: boolean }) => call<{ slug: string; sha: string; version: string; doc: Doc }>("/api/restore", body),
+  restoreDraft: (id: string, v: string) => call<{ id: string; version: number; doc: Doc; updatedAt: string }>("/api/restore", { draft: id, v }),
   request: (body: { draftId?: string; doc: Doc; note: string }) => call<{ ok: true; id: string }>("/api/request", body),
   upload: (body: { name: string; full: string; small: string }) => call<{ url: string; rel: string }>("/api/upload", body),
   image: (rel: string) => call<{ dataUrl: string }>(`/api/image?p=${encodeURIComponent(rel)}`),
@@ -104,15 +117,17 @@ export const joinUrl = (token: string) => `${location.origin}${location.pathname
 // there when you go back, and one you published or deleted is not.
 const RECENT_KEY = "rr-recent-drafts";
 const RECENT_MS = 120_000;
-type Recent = { saved: Record<string, DraftRow & { t: number }>; removed: Record<string, number> };
+type Recent = { saved: Record<string, DraftRow & { t: number }>; removed: Record<string, number>; trashed: Record<string, TrashRow & { t: number }>; untrashed: Record<string, number> };
 const readRecent = (): Recent => {
   try {
     const r = JSON.parse(sessionStorage.getItem(RECENT_KEY) || "null") as Recent | null;
-    if (r?.saved && r?.removed) return r;
+    if (r?.saved && r?.removed) return { ...r, trashed: r.trashed || {}, untrashed: r.untrashed || {} };
   } catch { /* fall through */ }
-  return { saved: {}, removed: {} };
+  return { saved: {}, removed: {}, trashed: {}, untrashed: {} };
 };
 const writeRecent = (r: Recent) => { try { sessionStorage.setItem(RECENT_KEY, JSON.stringify(r)); } catch { /* fine */ } };
+/** Fired when the lists above change after the front page has already loaded (a save that finished late). */
+export const DRAFTS_CHANGED = "rr:drafts-changed";
 export function noteDraftSaved(row: DraftRow) {
   const r = readRecent();
   r.saved[row.id] = { ...row, t: Date.now() };
@@ -124,6 +139,27 @@ export function noteDraftRemoved(id: string) {
   delete r.saved[id];
   r.removed[id] = Date.now();
   writeRecent(r);
+}
+/** A draft this browser just moved to the trash / took back out of it. */
+export function noteDraftTrashed(row: TrashRow) {
+  const r = readRecent();
+  delete r.saved[row.id]; delete r.untrashed[row.id];
+  r.removed[row.id] = Date.now();
+  r.trashed[row.id] = { ...row, t: Date.now() };
+  writeRecent(r);
+}
+export function noteDraftUntrashed(row: DraftRow) {
+  const r = readRecent();
+  delete r.trashed[row.id]; delete r.removed[row.id];
+  r.untrashed[row.id] = Date.now();
+  r.saved[row.id] = { ...row, t: Date.now() };
+  writeRecent(r);
+}
+export function withRecentTrash(trash: TrashRow[]): TrashRow[] {
+  const r = readRecent(), now = Date.now();
+  const out = trash.filter((d) => !(r.untrashed[d.id] && now - r.untrashed[d.id] < RECENT_MS));
+  for (const { t, ...row } of Object.values(r.trashed)) if (now - t < RECENT_MS && !out.some((d) => d.id === row.id)) out.unshift(row);
+  return out;
 }
 export function withRecentDrafts(drafts: DraftRow[]): DraftRow[] {
   const r = readRecent(), now = Date.now();

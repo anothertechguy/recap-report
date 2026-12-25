@@ -53,14 +53,26 @@ export function githubRepo(env, fetchImpl = fetch) {
     branch,
     snapshot,
 
-    /** Parsed JSON file + its version (blob sha), or null if it doesn't exist. */
-    async readJson(path) {
-      const res = await gh(`/repos/${REPO}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(branch)}`);
+    /**
+     * Parsed JSON file + its version (blob sha), or null if it doesn't exist.
+     * `ref` reads the file as it was at an earlier commit (see history()).
+     */
+    async readJson(path, ref = branch) {
+      const res = await gh(`/repos/${REPO}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`GitHub GET ${path} -> ${res.status}`);
       const file = await res.json();
       const bytes = Uint8Array.from(atob(file.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
       return { data: JSON.parse(new TextDecoder().decode(bytes)), version: file.sha };
+    },
+
+    /**
+     * Every commit that changed one file, newest first: [{ sha, at, message }].
+     * This is the article's version history — git keeps all of it, for good.
+     */
+    async history(path, limit = 40) {
+      const list = await ghJson(`/repos/${REPO}/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}&per_page=${limit}`);
+      return list.map((c) => ({ sha: c.sha, at: c.commit?.committer?.date || c.commit?.author?.date || "", message: String(c.commit?.message || "").split("\n")[0] }));
     },
 
     /** Every JSON file in a folder, parsed, in one request (GraphQL). Falls back to names only. */

@@ -76,6 +76,21 @@ Follow **ADDING-ARTICLES.md** for the file template. Key rules:
   atomic commit to `main` via the Git Data API (article JSON + new photos).
   **The repo is public: never write a journalist's name or a draft into it.**
   Commit messages from the editor carry the headline only.
+- **Fail-safes (added 2026-12-25 — the table in SETUP-ADMIN.md "When someone
+  breaks something" is the playbook)**: nothing the editor does is permanent.
+  *Published articles*: `history.js` lists the commits that touched the
+  article's file and `restore.js` puts an old version back as one new commit
+  (`Restore: <headline>`) — never a force-push or a rewrite, so a restore can
+  itself be undone. *Drafts*: `save.js` keeps the version being replaced
+  (`rev:<id>:…` in KV, 30 days) about every ten minutes and always before
+  someone else's save, a forced save or a big loss of text (`worthKeeping`).
+  *Deleted drafts* go to `a:trash:<id>` for 30 days (`delete.js`; their
+  unpublished photos are left in KV on purpose) and come back with `restore.js`.
+  The editor saves a draft on unmount and on `pagehide` (`keepalive`), asks
+  before a first publish, and stops an Update that removes most of a live
+  article. Keep it that way: no endpoint may destroy an article or a draft
+  outright, and "who did it" stays in KV (the activity log carries the commit
+  sha), never in a commit.
 - **Local**: `npm run admin` runs the real editor + API against on-disk
   stand-ins (`scripts/admin-dev-plugin.mjs`; drafts in `.admin-dev/`, "publish"
   writes into this checkout; `ADMIN_SIGNIN=1` switches the real sign-in on,

@@ -62,6 +62,6 @@ export const onRequestPost = handler(async ({ request, env, data }) => {
 
   await forgetImages(env, committedImages);
   if (draft) await deleteDraft(env, draft.id);
-  await logActivity(env, data.user, wasUpdate ? "updated" : "published", doc.title);
+  await logActivity(env, data.user, wasUpdate ? "updated" : "published", doc.title, sha);
   return { slug, sha, version: await blobSha(text) };
 });

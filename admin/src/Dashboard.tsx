@@ -1,7 +1,7 @@
 // The front page of the editor: what's in progress, what's live, who did what.
 import { useEffect, useMemo, useState } from "react";
-import { FilePlus2, Loader2, RefreshCw, Search, Users } from "lucide-react";
-import { api, ago, who, withRecentDrafts, ApiError, type Overview } from "./api";
+import { FilePlus2, LifeBuoy, Loader2, RefreshCw, RotateCcw, Search, Trash2, Users } from "lucide-react";
+import { api, ago, who, withRecentDrafts, withRecentTrash, noteDraftUntrashed, DRAFTS_CHANGED, ApiError, type Overview, type TrashRow } from "./api";
 import { SignIn, NotSetUp } from "./Gate";
 import type { Target } from "./EditorScreen";
 
@@ -17,18 +17,40 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
 
   const load = async () => {
     setLoading(true); setError(""); setGate(null);
-    try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts) }); }
+    try { const o = await api.overview(); setData({ ...o, drafts: withRecentDrafts(o.drafts), trash: withRecentTrash(o.trash || []) }); }
     catch (e: any) {
       if (e instanceof ApiError && (e.status === 401 || (e.status === 503 && e.data?.setup) || e.data?.github === "expired")) { setData(null); setGate(e); }
       else setError(e?.message || "Couldn't load the articles.");
     } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
+  // A draft saved on the way out of the editor can land a moment after this page has loaded.
+  useEffect(() => {
+    const again = () => setData((d) => (d ? { ...d, drafts: withRecentDrafts(d.drafts) } : d));
+    window.addEventListener(DRAFTS_CHANGED, again);
+    return () => window.removeEventListener(DRAFTS_CHANGED, again);
+  }, []);
 
   const published = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return (data?.published || []).filter((a) => !needle || `${a.title} ${a.category} ${a.byline}`.toLowerCase().includes(needle));
   }, [data, q]);
+
+  const [bringing, setBringing] = useState("");
+  const [showTrash, setShowTrash] = useState(false);
+  const bringBack = async (t: TrashRow) => {
+    setBringing(t.id); setError("");
+    try {
+      await api.untrash(t.id);
+      noteDraftUntrashed({ id: t.id, title: t.title, updatedAt: new Date().toISOString(), updatedBy: "you" });
+      onOpen({ kind: "draft", id: t.id });
+    } catch (e: any) { setError(e?.message || "Couldn't bring that draft back. Please try again."); load(); }
+    finally { setBringing(""); }
+  };
+  const daysLeft = (deletedAt?: string) => {
+    const left = Math.ceil((data?.trashDays || 30) - (Date.now() - Date.parse(deletedAt || "")) / 86400000);
+    return Number.isFinite(left) ? Math.max(1, left) : data?.trashDays || 30;
+  };
 
   const tokenDays = data?.githubExpires ? Math.ceil((Date.parse(data.githubExpires) - Date.now()) / 86400000) : null;
 
@@ -88,6 +110,25 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
                 ))}
               </ul>
             )}
+            {data.trash.length > 0 && (
+              <div className="mt-3">
+              <button className="flex items-center gap-2 text-sm font-medium text-neutral-600 hover:text-neutral-900" onClick={() => setShowTrash((v) => !v)} aria-expanded={showTrash} data-testid="trash-toggle">
+                <Trash2 size={15} /> Trash ({data.trash.length}) <span className="text-neutral-400 font-normal">{showTrash ? "hide" : "show"}</span>
+              </button>
+              {showTrash && (
+                <ul className="rr-card divide-y divide-neutral-100 mt-3" data-testid="trash">
+                  {data.trash.map((t) => (
+                    <li key={t.id} className="rr-row !cursor-default">
+                      <span className="font-medium text-neutral-600 line-clamp-2 sm:line-clamp-none sm:truncate">{t.title || "Untitled draft"}</span>
+                      <span className="flex-1" />
+                      <span className="text-xs sm:text-sm text-neutral-500 whitespace-nowrap hidden sm:inline">deleted by {who(t.deletedBy)} · kept {daysLeft(t.deletedAt)} more day{daysLeft(t.deletedAt) === 1 ? "" : "s"}</span>
+                      <button className="rr-btn-quiet shrink-0" disabled={!!bringing} onClick={() => bringBack(t)}>{bringing === t.id ? <Loader2 size={15} className="animate-spin" /> : <RotateCcw size={15} />} Bring back</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              </div>
+            )}
           </section>
 
           <section>
@@ -113,6 +154,18 @@ export default function Dashboard({ onOpen }: { onOpen: (t: Target) => void }) {
               ))}
               {published.length === 0 && <li className="p-6 text-sm text-neutral-500">Nothing matches “{q}”.</li>}
             </ul>
+          </section>
+
+          <section className="rr-card p-4 text-sm text-neutral-600 flex gap-3" data-testid="help">
+            <LifeBuoy size={18} className="shrink-0 mt-0.5 text-neutral-400" />
+            <div>
+              <b className="text-neutral-800">Made a mistake? Nothing here is lost for good.</b>
+              <ul className="mt-1 space-y-0.5">
+                <li>An article on the site went wrong — open it, press <b>⋯</b>, then <b>Earlier versions</b>, and put a good one back.</li>
+                <li>Deleted a draft — it's in the <b>Trash</b> on this page for {data.trashDays || 30} days.</li>
+                <li>Took an article off the site by accident — it's under Drafts; open it and press <b>Publish</b>.</li>
+              </ul>
+            </div>
           </section>
 
           {data.activity.length > 0 && (

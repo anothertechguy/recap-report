@@ -1,8 +1,9 @@
 // One article: headline, body, cover photo and details, with the save /
 // publish controls. Used for new articles, drafts and live articles alike.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, CloudUpload, ExternalLink, ImagePlus, Loader2, MoreHorizontal, Send, Trash2, X } from "lucide-react";
-import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, noteDraftSaved, noteDraftRemoved, type Doc } from "./api";
+import { ArrowLeft, Check, CloudUpload, ExternalLink, History as HistoryIcon, ImagePlus, Loader2, MoreHorizontal, Send, Trash2, X } from "lucide-react";
+import { api, ApiError, CATEGORIES, emptyDoc, toIsoDate, toLongDate, ago, noteDraftSaved, noteDraftRemoved, noteDraftTrashed, noteDraftUntrashed, DRAFTS_CHANGED, type Doc } from "./api";
+import History, { type Restored } from "./History";
 import { showPhoto, uploadPhoto } from "./photos";
 import RichText from "./RichText";
 
@@ -20,6 +21,8 @@ const BYLINE_KEY = "rr-byline";
 const backupKey = (m: Mode | Target) => `rr-backup:${m.kind === "new" ? "new" : m.kind === "draft" ? m.id : m.slug}`;
 const plain = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 const sameDoc = (a: Doc, b: Doc) => JSON.stringify(a) === JSON.stringify(b);
+const wordCount = (html: string) => plain(html).split(" ").filter(Boolean).length;
+const longDay = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function CoverPhoto({ url, onChange, onError }: { url: string; onChange: (url: string) => void; onError: (m: string) => void }) {
   const img = useRef<HTMLImageElement>(null);
@@ -65,6 +68,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
   const [saved, setSaved] = useState<Doc>(emptyDoc); // what the server last accepted
   const [docKey, setDocKey] = useState("loading");
   const [loadError, setLoadError] = useState("");
+  const [trashed, setTrashed] = useState(""); // the draft this link points at is in the trash
   const [busy, setBusy] = useState<"" | "saving" | "publishing" | "working">("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -74,7 +78,10 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
   const [menu, setMenu] = useState(false);
   const [restore, setRestore] = useState<{ doc: Doc; at: number } | null>(null);
   const [deskNote, setDeskNote] = useState("");
+  const [history, setHistory] = useState(false);
 
+  const gone = useRef(false); // this screen has been left (its last save may still be on its way)
+  const saveRef = useRef<(o: { quiet?: boolean; leaving?: boolean; keepalive?: boolean }) => void>(() => {});
   const handlers = useRef({ onMoved });
   handlers.current = { onMoved };
   const dirty = !sameDoc(doc, saved);
@@ -106,7 +113,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
           if (b?.doc && !sameDoc(b.doc, d) && (!at || b.at > Date.parse(at))) setRestore(b);
         } catch { /* no backup */ }
       } catch (e: any) {
-        if (!cancelled) setLoadError(e?.message || "Couldn't open that article.");
+        if (!cancelled) { setTrashed(e instanceof ApiError && typeof e.data?.trashed === "string" ? e.data.trashed : ""); setLoadError(e?.message || "Couldn't open that article."); }
       }
     })();
     return () => { cancelled = true; };
@@ -125,39 +132,62 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
       const { doc: d, mode: m, dirty: unsaved } = state.current;
       if (m && unsaved) try { localStorage.setItem(backupKey(m), JSON.stringify({ doc: d, at: Date.now() })); } catch { /* storage full */ }
     };
+    // …and a draft is also saved for the whole team on the way out, so pressing the browser's Back
+    // button or closing the tab is as safe as "All articles". (A live article is never touched this way.)
+    const saveOnTheWayOut = (closing: boolean) => {
+      const { doc: d, mode: m, dirty: unsaved } = state.current;
+      if (!m || !unsaved || m.kind === "published") return;
+      if (m.kind === "new" && (closing || (!d.title.trim() && !plain(d.content)))) return; // a closing tab can't learn the new draft's address; the copy above covers it
+      saveRef.current({ quiet: true, leaving: true, keepalive: closing });
+    };
+    gone.current = false;
     const warn = (e: BeforeUnloadEvent) => { if (state.current.dirty) { keep(); e.preventDefault(); e.returnValue = ""; } };
     const hidden = () => { if (document.visibilityState === "hidden") keep(); };
+    const closing = () => { keep(); saveOnTheWayOut(true); };
     window.addEventListener("beforeunload", warn);
-    window.addEventListener("pagehide", keep);
+    window.addEventListener("pagehide", closing);
     document.addEventListener("visibilitychange", hidden);
-    return () => { keep(); window.removeEventListener("beforeunload", warn); window.removeEventListener("pagehide", keep); document.removeEventListener("visibilitychange", hidden); };
+    return () => { gone.current = true; keep(); saveOnTheWayOut(false); window.removeEventListener("beforeunload", warn); window.removeEventListener("pagehide", closing); document.removeEventListener("visibilitychange", hidden); };
   }, []);
+  // Esc backs out of whatever is open on top (a menu, a question, Earlier versions) — never out of the article.
+  useEffect(() => {
+    if (!menu && !dialog && !history) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || state.current.busy) return;
+      if (dialog) setDialog(null); else if (menu) setMenu(false); else setHistory(false);
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [menu, dialog, history]);
   const clearBackup = (m: Mode | Target) => { try { localStorage.removeItem(backupKey(m)); } catch { /* fine */ } };
 
   const fail = (e: any) => setError(e?.message || "Something went wrong. Please try again.");
   const set = (patch: Partial<Doc>) => { setDoc((d) => ({ ...d, ...patch })); setNote(""); };
 
   // ---- save a draft (also used by autosave)
-  const saveDraft = useCallback(async (opts: { force?: boolean; asNew?: boolean; quiet?: boolean } = {}) => {
+  const saveDraft = useCallback(async (opts: { force?: boolean; asNew?: boolean; quiet?: boolean; leaving?: boolean; keepalive?: boolean } = {}) => {
     const { doc: d, mode: m } = state.current;
     if (!m || m.kind === "published" || state.current.busy) return;
-    setBusy("saving"); if (!opts.quiet) setError("");
+    setBusy("saving"); state.current.busy = "saving"; if (!opts.quiet) setError("");
     try {
       const existing = m.kind === "draft" && !opts.asNew ? m : null;
-      const r = await api.save({ id: existing?.id, doc: d, baseVersion: existing?.version, force: opts.force });
+      const r = await api.save({ id: existing?.id, doc: d, baseVersion: existing?.version, force: opts.force }, { keepalive: opts.keepalive });
       clearBackup(m);
       const next: Mode = { kind: "draft", id: r.id, version: r.version };
       setMode(next); setSaved(d); setSavedAt(r.updatedAt);
       state.current = { ...state.current, mode: next, dirty: !sameDoc(state.current.doc, d) }; // true at once, not a render later
       noteDraftSaved({ id: r.id, title: d.title, updatedAt: r.updatedAt, updatedBy: "you" });
+      if (gone.current) { if (m.kind === "new") clearBackup(m); window.dispatchEvent(new Event(DRAFTS_CHANGED)); return; } // the front page is showing by now
       if (!existing) handlers.current.onMoved({ kind: "draft", id: r.id });
       if (!opts.quiet) setNote("Draft saved. Only the team can see it.");
     } catch (e: any) {
+      if (opts.leaving || gone.current) return; // nobody is here to answer; this browser's copy is offered next time
       if (e instanceof ApiError && e.status === 409) setDialog({ type: "conflict", message: e.message, retry: () => saveDraft({ force: true }) });
       else if (e instanceof ApiError && e.data?.gone) setDialog({ type: "confirm", title: "This draft is gone", body: e.message, action: "Save as a new draft", run: () => saveDraft({ asNew: true }) });
       else if (!opts.quiet) fail(e);
-    } finally { setBusy(""); }
+    } finally { setBusy(""); state.current.busy = ""; }
   }, []);
+  saveRef.current = saveDraft;
 
   // Autosave drafts: a little after you stop typing, and at least every 3 minutes while you type.
   const lastAuto = useRef(Date.now());
@@ -199,6 +229,41 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
     } finally { setBusy(""); }
   };
 
+  /** The Publish / Update button: the two moments worth a second look get one. */
+  const askPublish = () => {
+    if (!mode || busy) return;
+    if (mode.kind !== "published") {
+      setDialog({ type: "confirm", title: "Publish this to the live site?", body: "Everyone will be able to read it on therecapreport.com in about a minute. You can still change it afterwards, or take it back off the site.", action: "Publish", run: () => publish() });
+      return;
+    }
+    const before = wordCount(saved.content), after = wordCount(doc.content);
+    if (before >= 60 && after < before / 2) {
+      setDialog({ type: "confirm", title: "Most of this article's text is gone", body: `The article on the site has about ${before.toLocaleString("en-US")} words; this update would leave ${after.toLocaleString("en-US")}. If that's a mistake, press Cancel and use Ctrl+Z (⌘Z on a Mac) to bring the text back, or open “Earlier versions” in the ⋯ menu.`, action: "Update anyway", danger: true, run: () => publish() });
+      return;
+    }
+    publish();
+  };
+
+  /** An earlier version was put back (History.tsx): show it, and for a live article watch the rebuild. */
+  const restored = (r: Restored) => {
+    if (!mode) return;
+    clearBackup(mode);
+    setHistory(false); setRestore(null); setError("");
+    setDoc(r.doc); setSaved(r.doc); setDocKey(`version:${Date.now()}`);
+    if (r.kind === "published") {
+      const next: Mode = { kind: "published", slug: r.slug, version: r.version };
+      setMode(next); setSavedAt(new Date().toISOString());
+      state.current = { ...state.current, mode: next, doc: r.doc, dirty: false };
+      setLive({ sha: r.sha, slug: r.slug, state: "building" });
+      setNote(`The version from ${longDay(r.at)} is going back on the site. Changed your mind? Open “Earlier versions” again — the one you just replaced is in the list.`);
+    } else {
+      const next: Mode = { kind: "draft", id: r.id, version: r.version };
+      setMode(next); setSavedAt(r.updatedAt);
+      state.current = { ...state.current, mode: next, doc: r.doc, dirty: false };
+      setNote(`This is the draft as it was on ${longDay(r.at)}. The version you just left is kept under “Earlier versions”.`);
+    }
+  };
+
   // Watch the site rebuild so "it's live" means it really is.
   useEffect(() => {
     if (!live || live.state !== "building") return;
@@ -226,7 +291,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
   const removeDraft = async () => {
     if (!mode) return;
     setBusy("working"); setError("");
-    try { if (mode.kind === "draft") { await api.remove(mode.id); noteDraftRemoved(mode.id); } clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
+    try { if (mode.kind === "draft") { await api.remove(mode.id); noteDraftTrashed({ id: mode.id, title: doc.title, deletedAt: new Date().toISOString(), deletedBy: "you" }); } clearBackup(mode); setSaved(doc); state.current.dirty = false; onExit(); } catch (e) { fail(e); } finally { setBusy(""); }
   };
   const sendToDesk = async () => {
     if (!mode || mode.kind === "published") return;
@@ -239,7 +304,19 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
     else onExit();
   };
 
-  if (loadError) return <div className="max-w-xl mx-auto p-10 text-center"><p className="text-neutral-800">{loadError}</p><button className="rr-btn mt-6" onClick={onExit}>Back to all articles</button></div>;
+  if (loadError) return (
+    <div className="max-w-xl mx-auto p-10 text-center">
+      <p className="text-neutral-800">{loadError}</p>
+      <div className="flex flex-wrap justify-center gap-2 mt-6">
+        {trashed && <button className="rr-btn" disabled={!!busy} onClick={async () => {
+          setBusy("working");
+          try { await api.untrash(trashed); noteDraftUntrashed({ id: trashed, updatedAt: new Date().toISOString(), updatedBy: "you" }); location.reload(); }
+          catch (e: any) { setLoadError(e?.message || "Couldn't bring that draft back."); setTrashed(""); } finally { setBusy(""); }
+        }}>Bring it back</button>}
+        <button className={trashed ? "rr-btn-quiet" : "rr-btn"} onClick={onExit}>Back to all articles</button>
+      </div>
+    </div>
+  );
   if (!mode) return <div className="p-16 flex justify-center text-neutral-500"><Loader2 className="animate-spin" /></div>;
 
   const isLive = mode.kind === "published";
@@ -257,17 +334,19 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
         </span>
         <span className="flex-1" />
         {!isLive && <button type="button" className="rr-btn-quiet" disabled={!!busy || !dirty} onClick={() => saveDraft()} aria-label="Save draft">Save<span className="hidden sm:inline"> draft</span></button>}
-        <button type="button" className="rr-btn" disabled={!!busy || problems.length > 0 || (isLive && !dirty)} title={problems.join(" · ")} onClick={() => publish()} data-testid="publish">
+        <button type="button" className="rr-btn" disabled={!!busy || problems.length > 0 || (isLive && !dirty)} title={problems.join(" · ")} onClick={askPublish} data-testid="publish">
           {busy === "publishing" ? <Loader2 size={16} className="animate-spin" /> : <CloudUpload size={16} />}{isLive ? <>Update<span className="hidden sm:inline"> live article</span></> : "Publish"}
         </button>
         <div className="relative">
           <button type="button" className="rr-btn-quiet !px-2" aria-label="More actions" onClick={() => setMenu((v) => !v)}><MoreHorizontal size={18} /></button>
+          {menu && <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} aria-hidden="true" />}
           {menu && (
-            <div className="absolute right-0 top-11 w-72 max-w-[calc(100vw-1rem)] bg-white border border-neutral-200 rounded-xl shadow-lg p-1.5 text-sm" onClick={() => setMenu(false)}>
+            <div className="absolute z-20 right-0 top-11 w-72 max-w-[calc(100vw-1rem)] bg-white border border-neutral-200 rounded-xl shadow-lg p-1.5 text-sm" onClick={() => setMenu(false)}>
               {isLive && <a className="rr-menu" href={`/article/${mode.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={15} /> View on the site</a>}
               {!isLive && <button className="rr-menu" disabled={!doc.title.trim() || !plain(doc.content)} onClick={() => setDialog({ type: "desk" })}><Send size={15} /> Send to the desk for formatting</button>}
+              {mode.kind !== "new" && <button className="rr-menu" onClick={() => setHistory(true)}><HistoryIcon size={15} /> Earlier versions</button>}
               {isLive && <button className="rr-menu" onClick={() => setDialog({ type: "confirm", title: "Take this article off the site?", body: "It becomes a draft again — nothing is deleted, and publishing it later puts it back at the same address.", action: "Unpublish", danger: true, run: unpublish })}><X size={15} /> Unpublish (back to draft)</button>}
-              {!isLive && <button className="rr-menu text-red-700" onClick={() => setDialog({ type: "confirm", title: "Delete this draft?", body: "This can't be undone.", action: "Delete draft", danger: true, run: removeDraft })}><Trash2 size={15} /> Delete draft</button>}
+              {!isLive && <button className="rr-menu text-red-700" onClick={() => setDialog({ type: "confirm", title: mode.kind === "draft" ? "Move this draft to the trash?" : "Throw away this new article?", body: mode.kind === "draft" ? "It leaves the drafts list. It stays in the Trash on the front page for 30 days, and anyone on the team can bring it back from there." : "It hasn't been saved yet, so there is nothing to bring back afterwards.", action: mode.kind === "draft" ? "Move to trash" : "Throw away", danger: true, run: removeDraft })}><Trash2 size={15} /> {mode.kind === "draft" ? "Delete draft" : "Throw away"}</button>}
             </div>
           )}
         </div>
@@ -276,7 +355,7 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
       {live && (
         <div className={`px-4 py-2.5 text-sm flex items-center gap-2 justify-center ${live.state === "failed" ? "bg-red-50 text-red-800" : live.state === "live" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`} data-testid="live-banner">
           {live.state === "building" && <><Loader2 size={15} className="animate-spin" /> Sent. The site is rebuilding — this usually takes about two minutes. You can keep working or close this page.</>}
-          {live.state === "live" && <><Check size={15} /> It's live. <a className="underline font-medium" href={`/article/${live.slug}`} target="_blank" rel="noreferrer">View the article</a></>}
+          {live.state === "live" && <><Check size={15} /> It's live. <a className="underline font-medium" href={`/article/${live.slug}`} target="_blank" rel="noreferrer">View the article</a><span className="hidden sm:inline text-emerald-700/80">· Not right? <button className="underline" onClick={() => setHistory(true)}>Go back to an earlier version</button></span></>}
           {live.state === "slow" && <>Still rebuilding — it's taking longer than usual. Check the site in a few minutes; if it hasn't appeared, tell Sean.</>}
           {live.state === "failed" && <>The site couldn't rebuild with this change, so the live site is unchanged. Your article is saved — please tell Sean.</>}
         </div>
@@ -347,6 +426,9 @@ export default function EditorScreen({ target, onExit, onOpen, onMoved }: { targ
         </aside>
       </div>
 
+      {history && mode.kind !== "new" && (
+        <History target={mode.kind === "published" ? { kind: "published", slug: mode.slug, version: mode.version } : { kind: "draft", id: mode.id }} unsaved={dirty} onClose={() => setHistory(false)} onRestored={restored} />
+      )}
       {dialog && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">

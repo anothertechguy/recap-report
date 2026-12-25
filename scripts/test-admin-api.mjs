@@ -13,7 +13,7 @@ const api = (f) => import(pathToFileURL(path.resolve("functions/api", f)).href);
 const lib = await api("_lib.js");
 const { githubRepo, REPO } = await api("_github.js");
 const ep = {};
-for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status", "login", "logout", "people", "github"]) ep[n] = await api(`${n}.js`);
+for (const n of ["articles", "article", "save", "upload", "image", "publish", "unpublish", "delete", "request", "status", "login", "logout", "people", "github", "history", "restore"]) ep[n] = await api(`${n}.js`);
 
 let failed = 0, passed = 0;
 const ok = (cond, msg) => { if (cond) passed++; else { failed++; console.error("  ✗ " + msg); } };
@@ -26,6 +26,7 @@ function fakeKV() {
   return {
     m,
     async get(k, type = "text") { const e = m.get(k); return !e ? null : type === "json" ? JSON.parse(e.value) : e.value; },
+    async getWithMetadata(k, type = "text") { return { value: await this.get(k, type), metadata: m.get(k)?.metadata ?? null }; },
     async put(k, value, o = {}) { m.set(k, { value: String(value), metadata: o.metadata, ttl: o.expirationTtl }); },
     async delete(k) { m.delete(k); },
     lists: 0,
@@ -39,7 +40,7 @@ function fakeGitHub(initialFiles = {}) {
   const log = [];
   const addBlob = (buf) => { const sha = crypto.createHash("sha1").update(`blob ${buf.length}\0`).update(buf).digest("hex"); blobs.set(sha, buf); return sha; };
   const addTree = (map) => { const sha = sha1("tree" + JSON.stringify([...map].sort())); trees.set(sha, map); return sha; };
-  const addCommit = (tree, parents, message) => { const sha = sha1("commit" + tree + parents.join() + message + commits.size); commits.set(sha, { tree, parents, message }); return sha; };
+  const addCommit = (tree, parents, message) => { const sha = sha1("commit" + tree + parents.join() + message + commits.size); commits.set(sha, { tree, parents, message, at: new Date(Date.UTC(2026, 0, 1) + commits.size * 3600_000).toISOString() }); return sha; };
   const t0 = new Map(Object.entries(initialFiles).map(([p, text]) => [p, addBlob(Buffer.from(text))]));
   refs.set("main", addCommit(addTree(t0), [], "initial"));
   const isAncestor = (a, of) => { for (let c = of; c; c = commits.get(c).parents[0]) if (c === a) return true; return false; };
@@ -71,8 +72,18 @@ function fakeGitHub(initialFiles = {}) {
       refs.set(b, body.sha);
       return j({ object: { sha: body.sha } });
     }
+    if (p === "/commits") { // the commits that changed one file, newest first
+      const file = u.searchParams.get("path"), out = [];
+      for (let c = refs.get(u.searchParams.get("sha")); c; c = commits.get(c).parents[0]) {
+        const { tree, parents, message, at } = commits.get(c);
+        const before = parents[0] ? trees.get(commits.get(parents[0]).tree).get(file) : undefined;
+        if (trees.get(tree).get(file) !== before) out.push({ sha: c, commit: { message, committer: { date: at } } });
+      }
+      return j(out.slice(0, +u.searchParams.get("per_page") || 30));
+    }
     if ((m = p.match(/^\/contents\/(.+)$/))) {
-      const files = trees.get(commits.get(refs.get(u.searchParams.get("ref"))).tree);
+      const ref = u.searchParams.get("ref");
+      const files = trees.get(commits.get(commits.has(ref) ? ref : refs.get(ref)).tree);
       const sha = files.get(decodeURIComponent(m[1]));
       return sha ? j({ sha, content: blobs.get(sha).toString("base64").replace(/(.{60})/g, "$1\n") }) : j({ message: "Not Found" }, 404);
     }
@@ -219,7 +230,7 @@ section("drafts");
   ok(kv.m.has(`a:draft:${a.id}`), "drafts are stored under the listing prefix");
   eq((await call("save", "ann@x.test", { body: { id: "zzzzzzzz", doc: doc() } })).gone, true, "saving a draft someone deleted says so (text stays in the editor)");
   eq((await call("delete", "ann@x.test", { body: { id: a.id } })).ok, true, "delete");
-  ok(![...kv.m.keys()].some((k) => k.startsWith("a:draft:")), "draft storage is empty again");
+  ok(![...kv.m.keys()].some((k) => k.startsWith("a:draft:")), "the drafts list is empty again");
   eq((await call("save", "a@x.test", { body: { doc: { ...doc(), content: "x".repeat(600_001) } } })).status, 413, "absurdly large bodies are refused");
   eq((await call("article", "a@x.test", { query: "?draft=../../etc" })).status, 400, "ids are validated");
 }
@@ -304,6 +315,102 @@ section("publish, update, unpublish");
   ok(acts.includes("bob@x.test unpublished") && acts.includes("ann@x.test published") && acts.includes("bob@x.test updated"), "the activity log records who did what (kept private, outside the repo)");
 }
 
+section("fail-safes: earlier versions, putting one back, the trash");
+{
+  const { call, kv, gh } = world();
+  const LONG = "<p>" + "A long and careful paragraph of reporting. ".repeat(30) + "</p>";
+  const file = "content/articles/a-new-story.json";
+
+  // ---- a published article: every version is kept, any of them can be put back
+  const v1 = await call("publish", "ann@x.test", { body: { doc: doc({ content: LONG }) } });
+  const fileV1 = gh.read(file);
+  const v2 = await call("publish", "bob@x.test", { body: { slug: v1.slug, baseVersion: v1.version, doc: doc({ title: "A New Story, Ruined", content: "<p>oops</p>" }) } });
+  eq(v2.status, 200, "a colleague overwrites the live article with almost nothing");
+  let h = await call("history", "ann@x.test", { query: `?slug=${v1.slug}` });
+  eq(h.versions.map((v) => [v.what, v.by, v.current]), [["Updated", "bob@x.test", true], ["Published", "ann@x.test", false]], "history lists both versions, newest first, with who did what");
+  ok(h.versions.every((v) => /^[0-9a-f]{40}$/.test(v.v) && v.at), "each version has an id and a time");
+  const old = await call("history", "ann@x.test", { query: `?slug=${v1.slug}&v=${h.versions[1].v}` });
+  eq([old.doc.title, old.doc.content, old.words > 100], ["A New Story", LONG, true], "an earlier version can be read in full before deciding");
+
+  const headBefore = gh.head();
+  const stale = await call("restore", "ann@x.test", { body: { slug: v1.slug, v: h.versions[1].v, baseVersion: v1.version } });
+  ok(stale.status === 409 && gh.head() === headBefore, "restoring from a stale page is refused like any other edit (someone changed it since)");
+  const back = await call("restore", "ann@x.test", { body: { slug: v1.slug, v: h.versions[1].v, baseVersion: v2.version } });
+  const now = JSON.parse(gh.read(file)), was = JSON.parse(fileV1);
+  eq([back.status, back.doc.title, now.title, now.content, now.id, now.slug, now.publishedAt], [200, "A New Story", was.title, was.content, was.id, was.slug, was.publishedAt], "the earlier version is back on the site, exactly as it was");
+  eq(gh.history()[0], "Restore: A New Story", "it is one new commit — nothing is rewritten or deleted");
+  eq(back.version, gh.files().get(file), "the editor is told the new version, so the next edit doesn't hit a false conflict");
+  h = await call("history", "ann@x.test", { query: `?slug=${v1.slug}` });
+  eq(h.versions.map((v) => v.what), ["Earlier version put back", "Updated", "Published"], "the restore is itself a version, and the bad one is still listed");
+  const undo = await call("restore", "bob@x.test", { body: { slug: v1.slug, v: h.versions[1].v, baseVersion: back.version } });
+  eq([undo.status, JSON.parse(gh.read(file)).title], [200, "A New Story, Ruined"], "…so a restore can be undone the same way");
+  await call("restore", "ann@x.test", { body: { slug: v1.slug, v: h.versions[2].v } });
+
+  eq((await call("restore", "ann@x.test", { body: { slug: v1.slug, v: "0".repeat(40) } })).status, 404, "a version that isn't in this article's history is refused");
+  const other = (await call("history", "ann@x.test", { query: "?slug=old-story" })).versions;
+  eq([other.length, other[0].what, other[0].current], [1, "Changed by the desk", true], "an article the editor never touched shows its one version");
+  eq((await call("restore", "ann@x.test", { body: { slug: v1.slug, v: other[0].v } })).status, 404, "another article's version can't be put into this one");
+  eq((await call("history", "ann@x.test", { query: "?slug=../x" })).status, 400, "addresses are validated");
+  eq((await call("history", "ann@x.test", { query: `?slug=${v1.slug}&v=main` })).status, 400, "…and so are version ids");
+
+  // a version whose photo has since left the site can't be put back half-broken
+  const pic = await call("upload", "ann@x.test", { body: { name: "p.jpg", full: JPEG, small: JPEG } });
+  const cur = await call("article", "ann@x.test", { query: `?slug=${v1.slug}` });
+  const withPic = await call("publish", "ann@x.test", { body: { slug: v1.slug, baseVersion: cur.version, doc: doc({ content: LONG, image: pic.url }) } });
+  const without = await call("publish", "ann@x.test", { body: { slug: v1.slug, baseVersion: withPic.version, doc: doc({ content: LONG }) } });
+  h = await call("history", "ann@x.test", { query: `?slug=${v1.slug}` });
+  const picVersion = h.versions[1].v;
+  eq((await call("restore", "ann@x.test", { body: { slug: v1.slug, v: picVersion, baseVersion: without.version } })).status, 200, "a version with a photo goes back with its photo (photos stay in the repo)");
+  await call("unpublish", "ann@x.test", { body: { slug: v1.slug } });
+  h = await call("history", "ann@x.test", { query: `?slug=${v1.slug}` });
+  eq([h.versions[0].what, h.versions[0].gone], ["Taken off the site", true], "taking it off the site shows in the history");
+  const gone = await call("restore", "ann@x.test", { body: { slug: v1.slug, v: picVersion } });
+  ok(gone.status === 404 && gone.gone, "an article that's off the site is restored by publishing its draft, not from here");
+
+  // ---- drafts: earlier versions
+  const d1 = await call("save", "ann@x.test", { body: { doc: doc({ content: LONG }) } });
+  const d2 = await call("save", "ann@x.test", { body: { id: d1.id, baseVersion: 1, doc: doc({ content: LONG + "<p>More.</p>" }) } });
+  let dh = await call("history", "ann@x.test", { query: `?draft=${d1.id}` });
+  eq(dh.versions.length, 2, "the first re-save keeps the version before it");
+  const d3 = await call("save", "ann@x.test", { body: { id: d1.id, baseVersion: d2.version, doc: doc({ content: LONG + "<p>More still.</p>" }) } });
+  dh = await call("history", "ann@x.test", { query: `?draft=${d1.id}` });
+  eq(dh.versions.length, 2, "…but autosaves minutes apart don't pile up versions (free storage allows 1,000 writes a day)");
+  const d4 = await call("save", "ann@x.test", { body: { id: d1.id, baseVersion: d3.version, doc: doc({ content: "<p>x</p>" }) } });
+  dh = await call("history", "ann@x.test", { query: `?draft=${d1.id}` });
+  eq([dh.versions.length, dh.versions[0].current, dh.versions[1].words > 100], [3, true, true], "wiping most of the text always keeps the version before it");
+  const d5 = await call("save", "bob@x.test", { body: { id: d1.id, baseVersion: d4.version, doc: doc({ content: "<p>bob was here</p>" }) } });
+  dh = await call("history", "ann@x.test", { query: `?draft=${d1.id}` });
+  eq([dh.versions.length, dh.versions[0].by, dh.versions[1].by], [4, "bob@x.test", "ann@x.test"], "a colleague saving over your draft always keeps yours");
+  const lost = dh.versions.find((v) => v.words > 100 && !v.current);
+  eq((await call("history", "ann@x.test", { query: `?draft=${d1.id}&v=${lost.v}` })).doc.content, LONG + "<p>More still.</p>", "the lost text can be read");
+  const dr = await call("restore", "ann@x.test", { body: { draft: d1.id, v: lost.v } });
+  eq([dr.status, dr.version, dr.doc.content], [200, d5.version + 1, LONG + "<p>More still.</p>"], "…and the draft taken back to it");
+  dh = await call("history", "ann@x.test", { query: `?draft=${d1.id}` });
+  ok(dh.versions.some((v) => !v.current && v.by === "bob@x.test"), "what was replaced is kept too, so going back can be undone");
+  ok([...kv.m].filter(([k]) => k.startsWith("rev:")).every(([, e]) => e.ttl === 30 * 86400), "earlier versions of drafts leave storage by themselves after 30 days");
+  ok(![...kv.m.keys()].some((k) => k.startsWith("a:rev")), "…and never crowd the dashboard's one listing");
+  eq((await call("restore", "ann@x.test", { body: { draft: d1.id, v: "nope" } })).status, 404, "a made-up version id is refused");
+
+  // ---- the trash
+  const shot = await call("upload", "ann@x.test", { body: { name: "shot.jpg", full: JPEG, small: JPEG } });
+  const t = await call("save", "ann@x.test", { body: { doc: doc({ title: "Half Written", content: `<p>Text.</p><img src="${shot.url}">` }) } });
+  eq((await call("delete", "bob@x.test", { body: { id: t.id } })).days, 30, "deleting a draft says how long it is kept");
+  let list = await call("articles", "ann@x.test");
+  eq([list.drafts.some((d) => d.id === t.id), list.trash.map((x) => [x.id, x.title, x.deletedBy])], [false, [[t.id, "Half Written", "bob@x.test"]]], "it leaves the drafts and shows in the trash, with who deleted it");
+  eq(kv.m.get(`a:trash:${t.id}`).ttl, 30 * 86400, "the trash empties itself after 30 days");
+  ok(kv.m.has(`img:${shot.rel}`) && kv.m.get(`img:${shot.rel}`).ttl === undefined, "its unpublished photos are left alone (the draft may come back, or a copy may be using them)");
+  eq((await call("article", "ann@x.test", { query: `?draft=${t.id}` })).status, 404, "a trashed draft can't be opened by its old link");
+  const rb = await call("restore", "ann@x.test", { body: { trash: t.id } });
+  list = await call("articles", "ann@x.test");
+  eq([rb.id, list.trash.length, list.drafts.some((d) => d.id === t.id)], [t.id, 0, true], "bringing it back returns it to the drafts under the same link");
+  eq((await call("article", "ann@x.test", { query: `?draft=${t.id}` })).doc.title, "Half Written", "…with its text");
+  ok(kv.m.has(`img:${shot.rel}`) && kv.m.has(`img:${lib.variant800(shot.rel)}`), "…and its photos");
+  eq((await call("publish", "ann@x.test", { body: { draftId: t.id, doc: doc({ title: "Half Written", content: `<p>Text.</p><img src="${shot.url}">` }) } })).status, 200, "a draft back from the trash publishes with its photo");
+  eq((await call("restore", "ann@x.test", { body: { trash: t.id } })).status, 404, "restoring twice is refused");
+  ok(list.activity.some((a) => /trash/.test(a.action)), "trash and restore show under recent activity");
+  ok(![...gh.commits.values()].some((c) => /@|ann|bob/.test(c.message)), "none of this writes a person's name into the public repo");
+}
+
 section("send to the desk");
 {
   const { call, kv, gh } = world();
@@ -385,6 +492,9 @@ section("signing in (built-in, no outside service)");
   eq(reads(), 0, "…and malformed cookies cost no storage reads");
   eq((await anon.go("save", { body: { doc: doc() } })).status, 401, "can't save without signing in");
   eq((await anon.go("people", { body: { action: "add", name: "Mallory" } })).status, 401, "can't add people without signing in");
+  eq((await anon.go("history", { query: "?slug=old-story" })).status, 401, "can't read an article's earlier versions without signing in");
+  eq((await anon.go("restore", { body: { slug: "old-story", v: "0".repeat(40) } })).status, 401, "can't put a version back without signing in");
+  eq((await anon.go("restore", { body: { trash: "abcdef12" } })).status, 401, "can't empty or restore the trash without signing in");
 
   // the owner's first sign-in
   eq((await anon.go("login", { body: { ownerKey: "wrong-key-wrong-key-wrong-key-00", name: "Sean" } })).status, 401, "wrong owner key -> refused");
@@ -396,6 +506,8 @@ section("signing in (built-in, no outside service)");
   ok(/^__Host-rr_session=[a-z0-9]+\.[A-Za-z0-9_-]{43}; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Strict$/.test(in1.set), "cookie is HttpOnly, Secure, SameSite=Strict, host-only, 400 days");
   const dash = await owner.go("articles");
   eq([dash.status, dash.me, dash.role, dash.published.length], [200, "Sean", "owner", 1], "the owner's browser can now use the editor");
+  eq((await owner.go("restore", { body: { slug: "old-story", v: "0".repeat(40) }, origin: "https://evil.example" })).status, 403, "a restore posted from another website is refused, even with the owner's cookie");
+  eq((await owner.go("history", { query: "?slug=old-story" })).versions.length, 1, "signed in, the history opens");
   const again = browser();
   await again.go("login", { body: { ownerKey: OWNER_KEY, name: "sean" } });
   eq((await owner.go("people")).people.length, 1, "signing in again with the owner key reuses the same person (no duplicates)");

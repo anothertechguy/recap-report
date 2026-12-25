@@ -135,14 +135,48 @@ live site, it just doesn't go out.
    to "It's live" in about two minutes. Check the site.
 4. Open it again from Published → add a cover photo and a photo in the text
    → **Update live article**. Check the site again.
-5. ⋯ → **Unpublish**, confirm it's gone from the site, then ⋯ → **Delete draft**.
-6. Team → add "Test Person" → open their link in the private window → press
+5. ⋯ → **Earlier versions** → pick the first version → **Put this version
+   back on the site**. The photos are gone again; put the newer one back the
+   same way.
+6. ⋯ → **Unpublish**, confirm it's gone from the site, then ⋯ → **Delete
+   draft**. It's now in the **Trash** under Drafts (kept 30 days).
+7. Team → add "Test Person" → open their link in the private window → press
    **Sign in on this device**. Remove them → reload the private window →
    signed out.
 
 If step 3 fails with "GitHub refused the publish", revisit step 5 above; if
 it says the connection to GitHub has expired, replace the token on the Team
 page.
+
+## When someone breaks something (the fail-safes)
+
+Nothing a journalist can do in the editor is permanent. From the least to the
+most serious:
+
+| What happened | How it's fixed | Who can do it |
+|---|---|---|
+| Typed over or deleted text, not saved yet | Ctrl+Z (⌘Z), or the Undo arrow in the toolbar | the journalist |
+| Closed the tab / pressed Back / refreshed mid-sentence | Drafts are saved on the way out. If that couldn't happen (no internet), the browser kept a copy and offers **Restore them** next time the article is opened on that device | the journalist |
+| A draft was saved in a bad state, or a colleague saved over it | ⋯ → **Earlier versions** → pick one → **Go back to this version**. Versions are kept 30 days: one about every ten minutes of work, and always before someone else's save, a "Use mine", or a save that removes most of the text | anyone on the team |
+| A draft was deleted | **Trash** under Drafts on the front page → **Bring back** (30 days) | anyone on the team |
+| A live article was changed for the worse (wrong text, wiped, wrong photo) | Open it → ⋯ → **Earlier versions** → pick a good one → **Put this version back on the site**. Live in about a minute. Every published version is kept **for good** (it's the site's git history) | anyone on the team |
+| …and that restore was itself a mistake | The same screen: the version that was replaced is still in the list | anyone on the team |
+| A live article was taken off the site | It's under Drafts marked "was published" → open → **Publish**. Same address as before | anyone on the team |
+| An article was unpublished *and* its draft deleted more than 30 days ago | Still in git: ask Claude to "restore the article <headline>" (it re-adds the last version of `content/articles/<slug>.json`) | Sean |
+| Someone on the team is causing damage | Team → **Remove** signs them out everywhere within a moment; then fix their changes with the rows above. "Recent activity" says who did what | owners |
+| The whole site looks broken after a change | A build that fails never replaces the live site. If a *successful* build is the problem: Cloudflare → Workers & Pages → `recap-report` → Deployments → pick the last good one → **Rollback to this deployment** (instant), then `git revert` the commit so the next publish doesn't bring it back | Sean |
+
+Guard rails that stop mistakes before they happen: **Publish** asks "Publish
+this to the live site?" the first time an article goes out; **Update** stops
+and says so when most of a live article's text would disappear; **Delete
+draft** and **Unpublish** both ask first and say how to undo it; two people
+editing the same thing get a "someone else changed this" question instead of
+silently overwriting each other; and whatever is pasted in, the server only
+ever stores safe article HTML.
+
+What is *not* covered: a draft's earlier versions and the trash are gone
+after 30 days (published versions never are); photos are never deleted from
+the site by the editor, so an old version always has its pictures.
 
 ## Trying it on your own computer (no accounts needed)
 
@@ -172,7 +206,7 @@ subscription, not on API credits.
   numbers). None of them can bill you — when one is reached, that action just
   fails until the next day (or month) and nothing on the public site is affected:
   - Draft storage (KV): 1,000 writes a day (a draft save or a photo is one or
-    two), 1,000 list calls a day (opening the editor's front page is one),
+    two; a kept earlier version is one more, at most every ten minutes), 1,000 list calls a day (opening the editor's front page is one),
     100,000 reads a day, 1 GB.
   - Pages: 500 builds a month — every publish or update is one build.
   - Editor API calls: 100,000 a day.
@@ -180,8 +214,9 @@ subscription, not on API credits.
   Nothing else needs maintenance.
 - Who did what is on the editor's front page under "Recent activity" (kept
   180 days). Commit messages deliberately don't name the journalist.
-- Every publish is a normal commit, so anything can be undone with
-  `git revert` if it ever comes to that.
+- Every publish, update, unpublish and restore is a normal commit. The editor's
+  **Earlier versions** screen is the everyday way back (see "When someone
+  breaks something"); `git revert` is there if it ever comes to that.
 - Want the emailed-code login instead (Cloudflare Access)? It's stronger —
   nothing to forward or leak — but Cloudflare asks for a card on file to
   turn it on, which is why this site uses its own sign-in. It can be put in

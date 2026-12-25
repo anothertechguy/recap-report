@@ -2,13 +2,13 @@
 // drafts, drafts waiting on the desk, and recent activity.
 import { handler, DEFAULT_BYLINE } from "./_lib.js";
 import { repoFor } from "./_github.js";
-import { overview, deleteRequest } from "./_drafts.js";
+import { overview, deleteRequest, KEEP_DAYS } from "./_drafts.js";
 
 const titleFromSlug = (slug) => slug.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 export const onRequestGet = handler(async ({ env, data }) => {
   const repo = repoFor(env, data);
-  const [files, waiting, { drafts, requests: markers, activity }] = await Promise.all([
+  const [files, waiting, { drafts, requests: markers, trash, activity }] = await Promise.all([
     repo.readFolder("content/articles"),
     repo.readFolder("content/requests"),
     overview(env),
@@ -34,5 +34,5 @@ export const onRequestGet = handler(async ({ env, data }) => {
 
   return { me: data.user, role: data.role || "writer",
     // Owners are told when the GitHub token is about to lapse (it has to be renewed about once a year).
-    githubExpires: data.role === "owner" && data.github?.source === "editor" ? data.github.expires || "" : "", published, drafts, requests, activity };
+    githubExpires: data.role === "owner" && data.github?.source === "editor" ? data.github.expires || "" : "", published, drafts, requests, trash, trashDays: KEEP_DAYS, activity };
 });
